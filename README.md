@@ -11,4 +11,8 @@ You will need Python to use this program.  For the most part, most things are in
 
 Just so it's not confusing, the Mod Engine is in the main branch.  If you're here for the Willy Translation (English Patch), the Releases tab will have it.  You will need a copy of Shakugan No Shana for the PS2 and the XDeltaPatcher.  The only file I'll be providing is the XDelta patch file.
 
+
 Thank you for showing interest in this project.  For now, I'll be focusing on other things, so there may not be many updates going forward.
+
+
+Also, the reason it's a Github release is because I don't know where to upload this patch.
