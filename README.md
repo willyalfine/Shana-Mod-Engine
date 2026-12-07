@@ -6,4 +6,4 @@ These are the tools I used in the latter half of translation.  They're vibecoded
 
 
 Usage:
-You will need Python to use this program.  For the most part, most things are installed when you launch the program, but a few aren't since they use something outside of Github.  The program should give a link for that.  I'll fill this more with how to use each program at some point.
+You will need Python to use this program.  For the most part, most things are installed when you launch the program, but a few aren't since they use something outside of Github.  The program should give a link for that.  There's a text file included (Readme.txt) that explains some of the tools further.
