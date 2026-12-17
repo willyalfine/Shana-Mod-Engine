@@ -10,79 +10,96 @@ import os
 # MASTER COMMAND DEFINITION SYSTEM (SC.AFS)
 # ==========================================
 class CommandDef:
-    def __init__(self, opcode, name, default_args=None, is_graphics=False):
+    def __init__(self, opcode, name, default_args=None, description="", is_graphics=False):
         self.opcode = opcode
         self.name = name
         self.default_args = default_args if default_args is not None else []
         self.arg_count = len(self.default_args)
+        self.description = description
         self.is_graphics = is_graphics
 
 COMMAND_REGISTRY = [
     CommandDef(16, "Layer/Modifier", []),
     CommandDef(-4, "Anchor", []),
-    CommandDef(-7, "Fade From Black", [8]),
-    CommandDef(-8, "Fade To Black", [8]),
-    CommandDef(-9, "Event Fade To Black", [8]),
-    CommandDef(-10, "Fade From White", [8]),
-    CommandDef(-11, "Fade To White", [8]),
-    CommandDef(-12, "Set Timer", [120]),
-    CommandDef(-13, "Wait For Timer", []),
-    CommandDef(-14, "VRAM Clear", []),
-    CommandDef(-15, "Unload Asset", []),
-    CommandDef(-16, "Speaker ID", [1]),
+    CommandDef(-7, "Fade From Black", [8], "Fades from black, with Arg1 fade speed (higher is faster)."),
+    CommandDef(-8, "Fade To Black", [8], "Fades to black, with Arg1 fade speed (higher is faster)."),
+    CommandDef(-9, "Event Fade To Black", [8], "Fades to black, with Arg1 fade speed (higher is faster), along with audio and text overlays."),
+    CommandDef(-10, "Fade From White", [8], "Fades from white, with Arg1 fade speed (higher is faster)."),
+    CommandDef(-11, "Fade To White", [8], "Fades to white, with Arg1 fade speed (higher is faster)."),
+    CommandDef(-12, "Wait For Frames", [120], "Waits for Arg1 frames."),
+    CommandDef(-13, "Wait For SFX Unskippable", []),
+    CommandDef(-14, "Disable Skip", []),
+    CommandDef(-15, "Enable Skip", []),
+    CommandDef(-16, "Speaker ID", [1], "Sets the speaker ID to Arg1, and puts text in the nameplate until -1 is hit."),
     CommandDef(-18, "Show Textbox", []),
     CommandDef(-19, "Hide Textbox", []),
-    CommandDef(-20, "Play Video", [0]),
-    CommandDef(-23, "Start Vibration", [1]),
+    CommandDef(-20, "Play Video", [0], "Plays Video ID Arg1"),
+    CommandDef(-23, "Start Vibration", [1], "Vibrates controller by intensity Arg1 (0-255)"),
     CommandDef(-24, "Stop Vibration", []),
-    CommandDef(-27, "Adjust Points", [1, 0]),
-    CommandDef(-29, "Jump Pointer A >= B(?)", [0, 0, 0]),
-    CommandDef(-33, "IF", [0, -32765, 2, 1, -1]),
-    CommandDef(-34, "ELIF", [0, -32765, 2, 1, -1]),
-    CommandDef(-35, "ELSE", [0]),
-    CommandDef(-36, "ENDIF", [0]),
-    CommandDef(-37, "Wait for SFX", []),
-    CommandDef(-56, "Load Double BU", [0, 0], is_graphics=True),
-    CommandDef(-63, "Load SP Sprite", [-1], is_graphics=True),
-    CommandDef(-64, "Set Active Mouth/Anim", [4, -1024], is_graphics=True),
-    CommandDef(-65, "Fade Out Sprite", [1], is_graphics=True),
-    CommandDef(-66, "Load Graphic", [36], is_graphics=True),
-    CommandDef(-67, "Load BU Sprite", [1], is_graphics=True),
-    CommandDef(-68, "Load BK", [1], is_graphics=True),
-    CommandDef(-74, "Seal Overlay(?)", []),
-    CommandDef(-77, "Screen Shake", [1]),
+    CommandDef(-27, "Adjust Points", [1, 0], "Adjusts Arg1's points by Arg2 (23 slots 1-23).  Max == 100"),
+    CommandDef(-29, "Compare Points and Jump", [1, 2, 1], "Jumps to Arg3 if Arg1 >= Arg2"),
+    CommandDef(-32, "Jump To Chapter or EOF", [1], "NOTE: Don't use this unless you've patched your ISO to allow more than 8 script files.\nUSAGE: 0 is EOF, 1-N is the chapter idx."),
+    CommandDef(-33, "IF", [0, -32765, 2, 1, -1], "Block ID Arg1, If Arg2 is Arg3 to Arg4 (if Arg5 is -1, end check, otherwise continue.)"),
+    CommandDef(-34, "ELIF", [0, -32765, 2, 1, -1], "Block ID Arg1, Elif Arg2 is Arg3 to Arg4 (if Arg5 is -1, end check, otherwise continue.)"),
+    CommandDef(-35, "ELSE", [0], "Block ID Arg1, else"),
+    CommandDef(-36, "ENDIF", [0], "Block ID Arg1, End if"),
+    CommandDef(-37, "Wait for SFX Skippable", []),
+    CommandDef(-56, "Load Double BU", [0, 0, 16], "Loads Arg1 to the left and Arg2 to the right, with Arg3 fade speed."),
+    CommandDef(-63, "Load SP Sprite", [-1, 16], "Loads SP ID Arg1 with Arg2 fade speed.\nIf Arg1 is -1, it unloads."),
+    CommandDef(-64, "Update Sprite Layer/Anim", [4, -1024, 16], "Loads Sprite ID Arg2 on to Arg1 Layer, with Arg3 fade speed.\nIf Arg2 is -1024, It does it by cached ID."),
+    CommandDef(-65, "Fade Out Sprite", [1, 16], "Fades out Sprite ID Arg1, with Arg2 fade speed."),
+    CommandDef(-66, "Load Event CG", [36, 16], "Fades out sprites, then loads BK ID Arg1, with Arg2 fade speed."),
+    CommandDef(-67, "Load BU Sprite", [1, 16], "Loads BU ID Arg1 with Arg2 fade speed.\nIf Arg1 is -1, it unloads."),
+    CommandDef(-68, "Load BK", [1, 16], "Loads BK ID Arg 1, with Arg2 fade speed."),
+    CommandDef(-74, "Seal Overlay Update", []),
+    CommandDef(-77, "Screen Shake", [1], "Shakes the screen by Arg1 shake type/intensity."),
     CommandDef(-78, "Stop Shake", []),
-    CommandDef(-81, "Layer Parameter(?)", [0, 0]),
-    CommandDef(-82, "Layer Parameter and Reset Timer(?)", [2, 130]),
-    CommandDef(-83, "Don't Animate", [-1]),
-    CommandDef(-86, "Fade Static", [2, 64]),
-    CommandDef(-91, "Load BK w/ Wobble", [6]),
-    CommandDef(-93, "Wipe Red from BK", [84]),
-    CommandDef(-102, "QTE Trigger", [1]),
-    CommandDef(-103, "QTE Parameters", [1, 2, 5, 5, 5, 5, 5, -1]),
-    CommandDef(-104, "Sprite Jitter", [0]),
-    CommandDef(-105, "Stop Jitter", []),
+    CommandDef(-81, "Layer Parameter", [0, 0], "Sets Layer ID Arg1 (Slots 0, 2-8) with parameter Arg2."),
+    CommandDef(-82, "Layer Parameter and Reset Timer", [2, 130], "Resets Layer's timer and sets Layer ID Arg1 (0, 2-8) with parameter Arg2."),
+    CommandDef(-83, "Sprite Mouth Anim Control", [-1], "Sets lip-sync control to Mode ID Arg1 (-1 == Don't Animate)."),
+    CommandDef(-86, "Fade Static", [2, 64], "Loads static Mode Arg1 (0 == off, > 0 == active) with Arg2 opacity."),
+    CommandDef(-91, "Load BK w/ Wobble", [6, 16], "Loads BK ID Arg1 with Wobble at Arg2 fade speed."),
+    CommandDef(-93, "Wipe Red from BK", [84, 16], "Loads BK ID Arg1 and clears Seal effect at Agr2 fade speed."),
+    CommandDef(-102, "QTE Trigger", [1], "Triggers a QTE with ID Arg1"),
+    CommandDef(-103, "QTE Parameters", [1, 2, 5, 5, 5, 5, 5, -1], "Jump to Arg1 if successful, otherwise Arg2, with any combination of buttons until -1 is reached (IDs 4-15, 6 total)."),
+    CommandDef(-104, "Unused Flag Set", [0], "If Arg1 is 1, it sets it. If it's 0, it makes a new line."),
+    CommandDef(-105, "Unused Flag Clear", [], "Also resets the textbox opacity."),
     CommandDef(-119, "Load Mea Overlay", []),
-    CommandDef(-120, "Adjust Counter(?)", [0, 1]),
+    CommandDef(-120, "Adjust Counter", [0, 1], "Adjusts Arg1's counter by Arg2 (8 slots 0-7).  Max == 10000"),
     CommandDef(-121, "Init Battle", [0]),
-    CommandDef(-122, "Load BK w/ Red", [155]),
+    CommandDef(-122, "Load BK w/ Red", [155], "Loads BK ID Arg1 with Seal effect."),
     CommandDef(-123, "Ruby Close", []),
     CommandDef(-124, "Ruby Open", [1]),
-    CommandDef(-129, "Jump", [0]),
-    CommandDef(-131, "Jump If One(?)", [0, 0]),
-    CommandDef(-133, "Jump If Zero(?)", [0, 0]),
-    CommandDef(-135, "Multi-Value Jump If One(?)", [0, 0, 0, -1]),
-    CommandDef(-141, "Set Flag", [20]),
-    CommandDef(-153, "Play BGM", [3]),
-    CommandDef(-154, "Play SFX", [1, 0]),
-    CommandDef(-155, "Play Voice Line", [1, 0]),
-    CommandDef(-157, "Play BGSFX", [0]),
-    CommandDef(-161, "MC Branch", [4, 0]),
+    CommandDef(-129, "Jump", [0], "Jumps to Arg1 (Beginning of script jump pointers). Unconditional."),
+    CommandDef(-131, "Jump If Flag == One", [0, 0], "Jumps to Arg2 if the flag idx in Arg1 is one (32 total 0-31)."),
+    CommandDef(-133, "Jump If Flag == Zero", [0, 0], "Jumps to Arg2 if the flag idx in Arg1 is zero (32 total 0-31)."),
+    CommandDef(-135, "Jump If Multi-Flag == One", [0, 0, 0, -1], "Jumps to the last Arg if all flags listed are one (32 total 0-31)."),
+    CommandDef(-141, "Set Flag", [1], "Sets Arg1 Flag to 1 (32 total 0-31)."),
+    CommandDef(-143, "Clear Flag", [1], "Sets Arg1 Flag to 0 (32 total 0-31)."),
+    CommandDef(-153, "Play BGM", [3], "Plays BGM Arg1."),
+    CommandDef(-154, "Play SFX", [1, 0], "Plays SFX Arg1 (0-47, -1 = none). Arg2 is unused and may break if >= 2."),
+    CommandDef(-155, "Play Voice Line Relative", [1, 0], "Plays Voice Line ID Arg1. Arg2 is unused.\nLocked to the chapter."),
+    CommandDef(-156, "Play Voice Line Global", [1, 0], "Plays Voice Line ID Arg1. Arg2 is unused.\nFor all voice lines."),
+    CommandDef(-157, "Play BGSFX", [0], "Plays Background SFX Arg1."),
+    CommandDef(-161, "MC Branch", [4, 0], "Starts a multiple choice branch for text at Scene Jump Arg1 and MC Anchor Arg2."),
 ]
 
 KNOWN_CODES = {cmd.opcode: (cmd.name, cmd.arg_count) for cmd in COMMAND_REGISTRY if not cmd.is_graphics}
 GRAPHICS_CODES = {cmd.opcode: cmd.name for cmd in COMMAND_REGISTRY if cmd.is_graphics}
 UI_COMMAND_MAP = {f"{cmd.name} ({cmd.opcode})": (cmd.opcode, cmd.default_args) for cmd in COMMAND_REGISTRY}
+UI_COMMAND_DESC = {f"{cmd.name} ({cmd.opcode})": cmd.description for cmd in COMMAND_REGISTRY}
+OPCODE_DESC = {cmd.opcode: cmd.description for cmd in COMMAND_REGISTRY if cmd.description}
+
+VOICE_DISABLED_SENTINEL = b"voice_not_exist\x00"
+VOICE_SECTIONS_FILE = "voice_sections.json"
+
+# Optional: you can hardcode your 8 chapter bases here, or click "Scan SC.AFS" in the UI
+DEFAULT_VOICE_PRESETS = [
+    ("Keep Imported Header", None),
+    ("Disabled (voice_not_exist)", "DISABLED"),
+    ("Raw VO.AFS Index (Base 0)", 0),
+    ("First Voice Slot (Base 279)", 279),
+]
 
 
 # ==========================================
@@ -168,13 +185,15 @@ ALBUM_ASCII_FALLBACKS = {
     "=": "＝", "<": "＜", ">": "＞", "|": "｜", "_": "＿", "$": "＄",
 }
 
-LOCKED_OFF = 0x13FCD0    # 『？？？？？？？？』 (fixed 24-byte slot, max 11 chars + FF FF)
+STOCK_PH0_DELTA = 0x00100000 - 0x80  # Converts legacy stock file offsets -> RAM VAs
+LOCKED_VA = 0x0023FC50    # 『？？？？？？？？』 (fixed 24-byte slot, max 11 chars + FF FF)
 LOCKED_CAP = 24
-ANCHOR_1_OFF = 0x13FCE8  # 『朝の鍛錬』
-ANCHOR_2_OFF = 0x13FD00  # 『モテモテ悠二』
-EXT_MAGIC = b"SHANALBM"  # 16-byte header: 8B magic + 4B orig_eof + 4B reserved
+ANCHOR_1_VA = 0x0023FC68  # 『朝の鍛錬』
+ANCHOR_2_VA = 0x0023FC80  # 『モテモテ悠二』
+EXT_MAGIC = b"SHANALBM"   # 16-byte header: 8B magic + 4B orig_eof + 4B reserved
 EXT_HDR_SIZE = 16
-DEFAULT_EXT_VADDR = 0x01F00000
+DEFAULT_EXT_VADDR = 0x01EE0000  # Safely above SHSP (0x01E80000) and below 1 MB stack (0x01F00000)
+STACK_BOTTOM_VA = 0x01F00000
 META_FILENAME = "album_table_meta.json"
 
 
@@ -212,22 +231,60 @@ def parse_elf_info(data):
 
 
 def find_existing_ext_segment(data, elf_info):
-    pheaders = elf_info["pheaders"]
-    if not pheaders:
-        return None
-    last = pheaders[-1]
-    off = last["offset"]
-    if last["type"] == 1 and off + EXT_HDR_SIZE <= len(data):
-        if data[off : off + 8] == EXT_MAGIC:
-            orig_eof = struct.unpack_from("<I", data, off + 8)[0]
-            return {
-                "ph_idx": last["idx"],
-                "offset": off,
-                "vaddr": last["vaddr"],
-                "filesz": last["filesz"],
-                "orig_eof": orig_eof,
-            }
+    for ph in elf_info["pheaders"]:
+        off = ph["offset"]
+        if ph["type"] == 1 and ph["filesz"] >= EXT_HDR_SIZE and off + EXT_HDR_SIZE <= len(data):
+            if data[off : off + 8] == EXT_MAGIC:
+                orig_eof = struct.unpack_from("<I", data, off + 8)[0]
+                return {
+                    "ph_idx": ph["idx"],
+                    "offset": off,
+                    "vaddr": ph["vaddr"],
+                    "filesz": ph["filesz"],
+                    "orig_eof": orig_eof,
+                }
     return None
+
+
+def ensure_phdr_room(data: bytearray):
+    """Shifts segment payloads by 0x80-byte multiples if needed to fit one more PH at e_phoff."""
+    e_phoff = struct.unpack_from("<I", data, 0x1C)[0]
+    e_shoff = struct.unpack_from("<I", data, 0x20)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 0x2A)
+    e_shentsize, e_shnum = struct.unpack_from("<HH", data, 0x2E)
+
+    ph_offsets = []
+    for i in range(e_phnum):
+        _, p_off, _, _, p_filesz, _, _, _ = struct.unpack_from("<8I", data, e_phoff + i * e_phentsize)
+        if p_off > 0 and p_filesz > 0:
+            ph_offsets.append(p_off)
+    min_seg_off = min(ph_offsets) if ph_offsets else 0x80
+    needed_end = e_phoff + (e_phnum + 1) * e_phentsize
+
+    if needed_end <= min_seg_off:
+        return 0
+
+    shift = (((needed_end - min_seg_off) + 0x7F) // 0x80) * 0x80
+    data[min_seg_off:min_seg_off] = b"\x00" * shift
+
+    for i in range(e_phnum):
+        ph_pos = e_phoff + i * e_phentsize
+        p_off = struct.unpack_from("<I", data, ph_pos + 4)[0]
+        if p_off >= min_seg_off:
+            struct.pack_into("<I", data, ph_pos + 4, p_off + shift)
+
+    if e_shoff >= min_seg_off:
+        e_shoff += shift
+        struct.pack_into("<I", data, 0x20, e_shoff)
+    if e_shoff > 0 and e_shnum > 0:
+        for j in range(e_shnum):
+            sh_pos = e_shoff + j * e_shentsize
+            if sh_pos + 0x14 <= len(data):
+                sh_off = struct.unpack_from("<I", data, sh_pos + 0x10)[0]
+                if sh_off >= min_seg_off:
+                    struct.pack_into("<I", data, sh_pos + 0x10, sh_off + shift)
+
+    return shift
 
 
 def file_to_vaddr(file_off, load_segs):
@@ -241,6 +298,52 @@ def vaddr_to_file(vaddr, load_segs):
     for seg in load_segs:
         if seg["vaddr"] <= vaddr < seg["vaddr"] + seg["filesz"]:
             return seg["offset"] + (vaddr - seg["vaddr"])
+    return None
+
+
+def read_mips_lui_addiu(data, load_segs, lui_va, addiu_va):
+    hi = struct.unpack_from("<I", data, vaddr_to_file(lui_va, load_segs))[0] & 0xFFFF
+    lo = struct.unpack_from("<I", data, vaddr_to_file(addiu_va, load_segs))[0] & 0xFFFF
+    slo = lo - 0x10000 if (lo & 0x8000) else lo
+    return ((hi << 16) + slo) & 0xFFFFFFFF
+
+
+def patch_mips_lui_addiu(data: bytearray, load_segs, lui_va, addiu_va, target_val):
+    lo = target_val & 0xFFFF
+    hi = ((target_val >> 16) + (1 if lo >= 0x8000 else 0)) & 0xFFFF
+    hi_off = vaddr_to_file(lui_va, load_segs)
+    lo_off = vaddr_to_file(addiu_va, load_segs)
+    w_hi = (struct.unpack_from("<I", data, hi_off)[0] & 0xFFFF0000) | hi
+    w_lo = (struct.unpack_from("<I", data, lo_off)[0] & 0xFFFF0000) | lo
+    struct.pack_into("<I", data, hi_off, w_hi)
+    struct.pack_into("<I", data, lo_off, w_lo)
+
+
+def cap_crt0_heap_top(data: bytearray, load_segs, top_vaddr: int):
+    """Caps crt0 InitHeap ($a1) so heap never grows into top_vaddr; never loosens a tighter cap."""
+    cur_base = read_mips_lui_addiu(data, load_segs, 0x001001D0, 0x001001D8)
+    cur_size = read_mips_lui_addiu(data, load_segs, 0x001001D4, 0x001001DC)
+    if top_vaddr <= cur_base:
+        return
+    max_size = top_vaddr - cur_base
+    if cur_size == 0xFFFFFFFF or cur_size > max_size:
+        patch_mips_lui_addiu(data, load_segs, 0x001001D4, 0x001001DC, max_size)
+
+
+def normalize_album_meta(meta: dict) -> dict:
+    """Migrates legacy file-offset album_table_meta.json entries to RAM virtual addresses."""
+    if not meta:
+        return None
+    if "table_va" in meta:
+        return meta
+    if "table_start" in meta and "pool_start" in meta and "pool_end" in meta:
+        return {
+            "table_va": meta["table_start"] + STOCK_PH0_DELTA,
+            "stride": meta["stride"],
+            "count": meta["count"],
+            "pool_start_va": meta["pool_start"] + STOCK_PH0_DELTA,
+            "pool_end_va": meta["pool_end"] + STOCK_PH0_DELTA,
+        }
     return None
 
 
@@ -292,7 +395,7 @@ def is_album_str_ptr(data, load_segs, vaddr, ext_seg=None):
     foff = vaddr_to_file(vaddr, load_segs)
     if foff is None:
         return False
-    in_orig = 0x13F000 <= foff <= 0x150000
+    in_orig = 0x0023E000 <= vaddr <= 0x00250000
     in_ext = ext_seg is not None and (ext_seg["offset"] + EXT_HDR_SIZE <= foff < ext_seg["offset"] + ext_seg["filesz"])
     if not (in_orig or in_ext):
         return False
@@ -302,21 +405,22 @@ def is_album_str_ptr(data, load_segs, vaddr, ext_seg=None):
 
 def detect_album_table(data, elf_info, ext_seg=None):
     load_segs = elf_info["load_segs"]
-    p1 = file_to_vaddr(ANCHOR_1_OFF, load_segs)
-    p2 = file_to_vaddr(ANCHOR_2_OFF, load_segs)
-    if p1 is None or p2 is None:
-        raise ValueError("Anchor offsets 0x13FCE8 / 0x13FD00 are outside ELF PT_LOAD segments.")
+    ph0 = next((s for s in load_segs if s["vaddr"] <= ANCHOR_1_VA < s["vaddr"] + s["filesz"]), None)
+    if ph0 is None or vaddr_to_file(ANCHOR_2_VA, load_segs) is None:
+        raise ValueError("Anchor RAM addresses 0x0023FC68 / 0x0023FC80 are outside ELF PT_LOAD segments.")
 
-    p1_bytes = struct.pack("<I", p1)
-    p2_bytes = struct.pack("<I", p2)
+    p1_bytes = struct.pack("<I", ANCHOR_1_VA)
+    p2_bytes = struct.pack("<I", ANCHOR_2_VA)
+    ph0_start = ph0["offset"]
+    ph0_end = ph0["offset"] + ph0["filesz"]
 
     hits = []
-    start = 0
+    start = ph0_start
     while True:
-        idx = data.find(p1_bytes, start)
+        idx = data.find(p1_bytes, start, ph0_end)
         if idx == -1:
             break
-        if idx % 4 == 0:
+        if (idx - ph0_start) % 4 == 0:
             hits.append(idx)
         start = idx + 1
 
@@ -325,7 +429,7 @@ def detect_album_table(data, elf_info, ext_seg=None):
 
     for pos in hits:
         for stride in range(4, 260, 4):
-            if pos + stride + 4 <= len(data) and data[pos + stride : pos + stride + 4] == p2_bytes:
+            if pos + stride + 4 <= ph0_end and data[pos + stride : pos + stride + 4] == p2_bytes:
                 found_pos = pos
                 found_stride = stride
                 break
@@ -335,7 +439,7 @@ def detect_album_table(data, elf_info, ext_seg=None):
     if found_pos is None:
         for pos in hits:
             for stride in range(4, 260, 4):
-                if pos + stride * 2 + 4 <= len(data):
+                if pos + stride * 2 + 4 <= ph0_end:
                     v1 = struct.unpack_from("<I", data, pos + stride)[0]
                     v2 = struct.unpack_from("<I", data, pos + stride * 2)[0]
                     if is_album_str_ptr(data, load_segs, v1, ext_seg) and is_album_str_ptr(data, load_segs, v2, ext_seg):
@@ -348,11 +452,11 @@ def detect_album_table(data, elf_info, ext_seg=None):
     if found_pos is None:
         raise ValueError(
             f"Could not auto-locate the Album pointer table.\n"
-            f"Computed RAM pointers: Entry 1 = 0x{p1:08X}, Entry 2 = 0x{p2:08X}."
+            f"Expected RAM pointers: Entry 1 = 0x{ANCHOR_1_VA:08X}, Entry 2 = 0x{ANCHOR_2_VA:08X}."
         )
 
     table_start = found_pos
-    while table_start - found_stride >= 0:
+    while table_start - found_stride >= ph0_start:
         prev_v = struct.unpack_from("<I", data, table_start - found_stride)[0]
         if is_album_str_ptr(data, load_segs, prev_v, ext_seg):
             table_start -= found_stride
@@ -361,7 +465,7 @@ def detect_album_table(data, elf_info, ext_seg=None):
 
     table_offsets = []
     cur = table_start
-    while cur + 4 <= len(data):
+    while cur + 4 <= ph0_end:
         v = struct.unpack_from("<I", data, cur)[0]
         if is_album_str_ptr(data, load_segs, v, ext_seg):
             table_offsets.append(cur)
@@ -372,10 +476,14 @@ def detect_album_table(data, elf_info, ext_seg=None):
     spans = {}
     for ptr_off in table_offsets:
         v = struct.unpack_from("<I", data, ptr_off)[0]
-        foff = vaddr_to_file(v, load_segs)
-        if 0x13F000 <= foff <= 0x150000:
-            _, end_off = read_lt_string(data, foff)
-            spans[foff] = end_off
+        if 0x0023E000 <= v <= 0x00250000:
+            foff = vaddr_to_file(v, load_segs)
+            if foff is not None:
+                _, end_off = read_lt_string(data, foff)
+                spans[foff] = end_off
+
+    if not spans:
+        raise ValueError("Could not locate any original pool strings to measure pool bounds.")
 
     sorted_spans = sorted(spans.items())
     pool_start = sorted_spans[0][0]
@@ -388,14 +496,18 @@ def detect_album_table(data, elf_info, ext_seg=None):
             raise ValueError(f"Non-zero data found between album strings at 0x{cur_end:X}..0x{nxt_start:X}.")
 
     aligned_end = (last_end + 0xF) & ~0xF
-    pool_end = aligned_end if (aligned_end <= len(data) and all(b == 0 for b in data[last_end:aligned_end])) else last_end
+    pool_end = aligned_end if (aligned_end <= ph0_end and all(b == 0 for b in data[last_end:aligned_end])) else last_end
+
+    table_va = file_to_vaddr(table_start, load_segs)
+    pool_start_va = file_to_vaddr(pool_start, load_segs)
+    pool_end_va = pool_start_va + (pool_end - pool_start)
 
     return {
-        "table_start": table_start,
+        "table_va": table_va,
         "stride": found_stride,
         "count": len(table_offsets),
-        "pool_start": pool_start,
-        "pool_end": pool_end,
+        "pool_start_va": pool_start_va,
+        "pool_end_va": pool_end_va,
     }
 
 
@@ -408,11 +520,18 @@ class VridgeCompiler:
         self.original_header = original_header
         self.opcodes = []
 
-    def compile_script(self, node_list, output_file="custom_scene.obj"):
+    def compile_script(self, node_list, output_file="custom_scene.obj", voice_base=None):
         if not self.original_header:
             raise Exception("No original header found! Please Import a valid .OBJ first.")
 
         binary = bytearray(self.original_header)
+
+        if voice_base == "DISABLED":
+            binary[0x00:0x10] = VOICE_DISABLED_SENTINEL
+        elif isinstance(voice_base, int):
+            if not (0 <= voice_base <= 4165):
+                raise ValueError(f"Voice base {voice_base} is out of range (0..4165).")
+            binary[0x00:0x10] = struct.pack("<H", voice_base) + b"\x00" * 14
 
         max_ptr_index = -1
         for node in node_list:
@@ -577,6 +696,31 @@ class SCScriptTab(tk.Frame):
         tk.Button(top_frame, text="Load Base Template", command=self.load_template, bg="lightgreen").pack(side=tk.LEFT, padx=5)
         tk.Button(top_frame, text="Import .OBJ", command=self.import_obj, bg="lightyellow").pack(side=tk.LEFT, padx=5)
 
+        self.base_dir = os.path.dirname(os.path.abspath(__file__))
+        self.voice_presets = list(DEFAULT_VOICE_PRESETS)
+
+        voice_frame = tk.Frame(self)
+        voice_frame.pack(pady=(2, 4))
+        tk.Label(voice_frame, text="Voice Section:").pack(side=tk.LEFT, padx=(0, 4))
+        self.cbo_voice = ttk.Combobox(voice_frame, state="readonly", width=30)
+        self.cbo_voice.pack(side=tk.LEFT, padx=4)
+        self.cbo_voice.bind("<<ComboboxSelected>>", self._on_voice_preset_selected)
+
+        tk.Label(voice_frame, text="Base ID:").pack(side=tk.LEFT, padx=(8, 2))
+        self.ent_voice_base = tk.Entry(voice_frame, width=8, justify="center")
+        self.ent_voice_base.pack(side=tk.LEFT, padx=2)
+        self.ent_voice_base.bind("<KeyRelease>", self._on_voice_entry_edit)
+        tk.Label(voice_frame, text="+ Offset:").pack(side=tk.LEFT, padx=(6, 2))
+        self.ent_voice_offset = tk.Entry(voice_frame, width=6, justify="center")
+        self.ent_voice_offset.insert(0, "0")
+        self.ent_voice_offset.pack(side=tk.LEFT, padx=2)
+
+        tk.Button(voice_frame, text="Scan SC.AFS...", command=self.scan_sc_afs_voices, bg="lavender").pack(side=tk.LEFT, padx=6)
+        self.lbl_voice_loaded = tk.Label(voice_frame, text="Imported: None", fg="gray40")
+        self.lbl_voice_loaded.pack(side=tk.LEFT, padx=(6, 0))
+
+        self._load_saved_voice_presets()
+
         list_frame = tk.Frame(self)
         list_frame.pack(pady=8, padx=8, fill=tk.BOTH, expand=True)
         scrollbar = tk.Scrollbar(list_frame)
@@ -586,6 +730,16 @@ class SCScriptTab(tk.Frame):
         scrollbar.config(command=self.listbox.yview)
         self.listbox.bind("<Double-1>", self.edit_node)
         self.listbox.bind("<Button-3>", self.show_context_menu)
+        self._hover_delay_ms = 250  # 1.5 seconds (adjust to taste)
+        self._hover_after_id = None
+        self._hover_idx = None
+        self._hover_pos = (0, 0)
+        self._hover_tip = None
+
+        self.listbox.bind("<Motion>", self._on_listbox_motion)
+        self.listbox.bind("<Leave>", self._hide_hover_tooltip)
+        self.listbox.bind("<ButtonPress>", self._hide_hover_tooltip)
+        self.listbox.bind("<MouseWheel>", self._hide_hover_tooltip)
         self._build_context_menu()
 
         manage_frame = tk.Frame(self)
@@ -639,6 +793,122 @@ class SCScriptTab(tk.Frame):
             return f"[{name}] Args: {args_str}"
         else:
             return f"[RAW] {codes}"
+
+    def _load_saved_voice_presets(self):
+        self.voice_presets = list(DEFAULT_VOICE_PRESETS)
+        cfg_path = os.path.join(self.base_dir, VOICE_SECTIONS_FILE)
+        if os.path.exists(cfg_path):
+            try:
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                for entry in saved:
+                    self.voice_presets.append((entry["label"], entry["value"]))
+            except Exception:
+                pass
+        self.voice_presets.append(("Custom Base ID", "CUSTOM"))
+        self.cbo_voice["values"] = [lbl for lbl, _ in self.voice_presets]
+        self.cbo_voice.current(0)  # Defaults to Base 279
+        self._on_voice_preset_selected()
+
+    def _on_voice_preset_selected(self, event=None):
+        idx = self.cbo_voice.current()
+        if idx < 0 or idx >= len(self.voice_presets):
+            return
+        _, val = self.voice_presets[idx]
+        self.ent_voice_base.config(state=tk.NORMAL)
+        if val is None:
+            self.ent_voice_base.delete(0, tk.END)
+            self.ent_voice_base.insert(0, "Keep")
+        elif val == "DISABLED":
+            self.ent_voice_base.delete(0, tk.END)
+            self.ent_voice_base.insert(0, "OFF")
+        elif isinstance(val, int):
+            self.ent_voice_base.delete(0, tk.END)
+            self.ent_voice_base.insert(0, str(val))
+        elif val == "CUSTOM":
+            if self.ent_voice_base.get().strip() in ("Keep", "OFF", ""):
+                self.ent_voice_base.delete(0, tk.END)
+                self.ent_voice_base.insert(0, "279")
+
+    def _on_voice_entry_edit(self, event=None):
+        txt = self.ent_voice_base.get().strip()
+        if txt not in ("Keep", "OFF"):
+            # Automatically switch dropdown to "Custom Base ID" when user types a number
+            self.cbo_voice.current(len(self.voice_presets) - 1)
+
+    def _get_selected_voice_base(self):
+        idx = self.cbo_voice.current()
+        if idx < 0 or idx >= len(self.voice_presets):
+            return None
+        _, val = self.voice_presets[idx]
+
+        offset_txt = self.ent_voice_offset.get().strip() if hasattr(self, "ent_voice_offset") else "0"
+        offset = int(offset_txt, 0) if offset_txt else 0
+
+        if val is None:
+            txt = self.ent_voice_base.get().strip()
+            if txt.lower() not in ("", "keep"):
+                base = int(txt, 0) + offset
+            elif offset != 0:
+                if not self.original_header or self.original_header[0x00:0x10] == VOICE_DISABLED_SENTINEL:
+                    raise ValueError("Cannot apply + Offset to an imported header without a numeric base.")
+                base = struct.unpack_from("<H", self.original_header, 0)[0] + offset
+            else:
+                return None
+        elif val == "DISABLED":
+            return "DISABLED"
+        elif isinstance(val, int):
+            base = val + offset
+        else:
+            txt = self.ent_voice_base.get().strip()
+            if txt.upper() in ("OFF", "DISABLED"):
+                return "DISABLED"
+            base = int(txt, 0) + offset
+
+        if not (0 <= base <= 4165):
+            raise ValueError(f"Computed Voice Base ({base}) must be between 0 and 4165.")
+        return base
+
+    def scan_sc_afs_voices(self):
+        afs_path = filedialog.askopenfilename(
+            title="Select DATA/SC.AFS to read Chapter Voice Bases",
+            filetypes=[("AFS Archive", "*.AFS *.afs"), ("All Files", "*.*")],
+            parent=self.root,
+        )
+        if not afs_path:
+            return
+        try:
+            with open(afs_path, "rb") as f:
+                if f.read(4) != b"AFS\x00":
+                    raise ValueError("Selected file is not a valid AFS archive.")
+                file_count, = struct.unpack("<I", f.read(4))
+                entries = [struct.unpack("<II", f.read(8)) for _ in range(file_count)]
+
+                scanned = []
+                for i, (off, sz) in enumerate(entries):
+                    if sz < 16:
+                        continue
+                    f.seek(off)
+                    hdr = f.read(16)
+                    if hdr == VOICE_DISABLED_SENTINEL:
+                        scanned.append({"label": f"Chapter {i + 1} (Disabled)", "value": "DISABLED"})
+                    else:
+                        base_val = struct.unpack_from("<H", hdr, 0)[0]
+                        scanned.append({"label": f"Chapter {i + 1} (Base {base_val} / 0x{base_val:04X})", "value": base_val})
+
+            cfg_path = os.path.join(self.base_dir, VOICE_SECTIONS_FILE)
+            with open(cfg_path, "w", encoding="utf-8") as out:
+                json.dump(scanned, out, indent=2)
+
+            self._load_saved_voice_presets()
+            summary = "\n".join(f"• {e['label']}" for e in scanned)
+            messagebox.showinfo(
+                "Voice Sections Loaded",
+                f"Loaded {len(scanned)} chapter voice bases from SC.AFS and saved to {VOICE_SECTIONS_FILE}:\n\n{summary}",
+                parent=self.root,
+            )
+        except Exception as e:
+            messagebox.showerror("Scan Error", str(e), parent=self.root)
 
     def _decode_shorts_to_nodes(self, shorts):
         i = 0
@@ -701,13 +971,7 @@ class SCScriptTab(tk.Frame):
                 i += 1
                 continue
 
-            if val == 16:
-                flush_text()
-                self.nodes.append({"type": "CUSTOM", "codes": [16], "display": "[Layer/Modifier 16]"})
-                i += 1
-                continue
-
-            if val in (-33, -34):
+            if val in (-33, -34, -103, -135):
                 flush_text()
                 code_chunk = [val]
                 step = 1
@@ -762,6 +1026,85 @@ class SCScriptTab(tk.Frame):
         if index_to_select is not None:
             self.listbox.selection_set(index_to_select)
             self.listbox.activate(index_to_select)
+
+    def _on_listbox_motion(self, event):
+        if not self.nodes:
+            self._hide_hover_tooltip()
+            return
+
+        idx = self.listbox.nearest(event.y)
+        bbox = self.listbox.bbox(idx)
+        # Ignore empty space below the last row
+        if not bbox or not (bbox[1] <= event.y <= bbox[1] + bbox[3]):
+            self._hide_hover_tooltip()
+            return
+
+        self._hover_pos = (event.x_root, event.y_root)
+
+        # Staying on the same row: keep any pending timer or active tooltip
+        if idx == self._hover_idx:
+            return
+
+        self._hide_hover_tooltip()
+
+        if 0 <= idx < len(self.nodes):
+            node = self.nodes[idx]
+            if node["type"] == "CUSTOM" and node.get("codes"):
+                desc = OPCODE_DESC.get(node["codes"][0], "").strip()
+                if desc:
+                    self._hover_idx = idx
+                    self._hover_after_id = self.after(
+                        self._hover_delay_ms,
+                        lambda i=idx: self._show_hover_tooltip(i),
+                    )
+
+    def _show_hover_tooltip(self, idx):
+        self._hover_after_id = None
+        if idx != self._hover_idx or not (0 <= idx < len(self.nodes)):
+            return
+
+        node = self.nodes[idx]
+        if node["type"] != "CUSTOM" or not node.get("codes"):
+            return
+
+        opcode = node["codes"][0]
+        desc = OPCODE_DESC.get(opcode, "").strip()
+        if not desc:
+            return
+
+        is_warning = "WARNING" in desc.upper()
+        bg_color = "#FFF2F2" if is_warning else "#FFFFE0"
+        fg_color = "#B00020" if is_warning else "#222222"
+
+        tip = tk.Toplevel(self.root)
+        tip.wm_overrideredirect(True)
+        tip.wm_attributes("-topmost", True)
+        x, y = self._hover_pos
+        tip.wm_geometry(f"+{x + 16}+{y + 18}")
+
+        lbl = tk.Label(
+            tip,
+            text=desc,
+            justify=tk.LEFT,
+            bg=bg_color,
+            fg=fg_color,
+            relief=tk.SOLID,
+            borderwidth=1,
+            padx=8,
+            pady=5,
+            wraplength=380,
+        )
+        lbl.pack()
+        self._hover_tip = tip
+
+    def _hide_hover_tooltip(self, event=None):
+        if self._hover_after_id is not None:
+            self.after_cancel(self._hover_after_id)
+            self._hover_after_id = None
+        if self._hover_tip is not None:
+            self._hover_tip.destroy()
+            self._hover_tip = None
+        self._hover_idx = None
 
     def move_up(self):
         selection = self.listbox.curselection()
@@ -1018,20 +1361,33 @@ class SCScriptTab(tk.Frame):
     def open_command_builder(self):
         cmd_win = tk.Toplevel(self.root)
         cmd_win.title("Add Game Command")
-        cmd_win.geometry("400x250")
+        cmd_win.geometry("460x350")
         cmd_win.transient(self.root)
         cmd_win.grab_set()
         cmd_win.focus_force()
 
-        tk.Label(cmd_win, text="Select Engine Command:").pack(pady=5)
+        tk.Label(cmd_win, text="Select Engine Command:").pack(pady=(8, 4))
 
-        cmd_combo = ttk.Combobox(cmd_win, values=list(UI_COMMAND_MAP.keys()), width=35, state="readonly")
-        cmd_combo.pack(pady=5)
+        cmd_combo = ttk.Combobox(cmd_win, values=list(UI_COMMAND_MAP.keys()), width=44, state="readonly")
+        cmd_combo.pack(pady=4)
         cmd_combo.set(list(UI_COMMAND_MAP.keys())[0])
 
-        tk.Label(cmd_win, text="Arguments (comma separated integers):").pack(pady=5)
-        arg_entry = tk.Entry(cmd_win, width=40)
-        arg_entry.pack(pady=5)
+        desc_frame = tk.LabelFrame(cmd_win, text="Command Description", padx=8, pady=6)
+        desc_frame.pack(fill=tk.BOTH, expand=True, padx=14, pady=(8, 6))
+
+        desc_label = tk.Label(
+            desc_frame,
+            text="",
+            justify=tk.LEFT,
+            anchor="nw",
+            wraplength=405,
+            fg="#333333",
+        )
+        desc_label.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(cmd_win, text="Arguments (comma separated integers):").pack(pady=(4, 2))
+        arg_entry = tk.Entry(cmd_win, width=47)
+        arg_entry.pack(pady=4)
 
         def update_default_args(event):
             selected = cmd_combo.get()
@@ -1043,6 +1399,14 @@ class SCScriptTab(tk.Frame):
                     for a in def_args
                 ]
                 arg_entry.insert(0, ", ".join(formatted_defs))
+
+                desc_text = UI_COMMAND_DESC.get(selected, "").strip()
+                if not desc_text:
+                    desc_label.config(text="No description available for this command.", fg="gray")
+                elif "WARNING" in desc_text.upper():
+                    desc_label.config(text=desc_text, fg="#B00020")
+                else:
+                    desc_label.config(text=desc_text, fg="#222222")
 
         cmd_combo.bind("<<ComboboxSelected>>", update_default_args)
         update_default_args(None)
@@ -1082,7 +1446,7 @@ class SCScriptTab(tk.Frame):
             except ValueError:
                 messagebox.showerror("Error", "Arguments must be integers or hex.", parent=cmd_win)
 
-        tk.Button(cmd_win, text="Add to Script", command=insert_command, bg="lightblue").pack(pady=10)
+        tk.Button(cmd_win, text="Add to Script", command=insert_command, bg="lightblue").pack(pady=(6, 10))
         self.root.wait_window(cmd_win)
 
     def jump_to_dialogue_id(self):
@@ -1229,8 +1593,9 @@ class SCScriptTab(tk.Frame):
         self.nodes.clear()
         self.listbox.delete(0, tk.END)
         template_shorts = [
-            -4, -14, -8, 8, -153, 0,
-            16, -19, -4, -66, 174, 16, -7, 8, -12, 120, -8, 8, -15, -8, 8, -153, 0,
+            -4, -14, -8, 8, -153, -1, -68, -1, 16,
+            -63, -1, 16, -19, -4, -66, 174, 16,
+            -7, 8, -12, 120, -8, 8, -15, -8, 8, -153, -1,
         ]
         self._decode_shorts_to_nodes(template_shorts)
 
@@ -1249,6 +1614,14 @@ class SCScriptTab(tk.Frame):
         inline_size = struct.unpack("<I", data[scene_base : scene_base + 4])[0]
         bytecode_start = scene_base + inline_size
         self.original_header = bytearray(data[:bytecode_start])
+
+        if data[0x00:0x10] == VOICE_DISABLED_SENTINEL:
+            self.lbl_voice_loaded.config(text="Imported: Disabled", fg="firebrick")
+        else:
+            imp_base = struct.unpack_from("<H", data, 0)[0]
+            self.lbl_voice_loaded.config(text=f"Imported: Base {imp_base} (0x{imp_base:04X})", fg="darkblue")
+        self.cbo_voice.current(0)
+        self._on_voice_preset_selected()
 
         self.jump_targets = {}
         self.mc_targets = {}
@@ -1382,9 +1755,15 @@ class SCScriptTab(tk.Frame):
         if not filepath:
             return
 
+        try:
+            voice_base = self._get_selected_voice_base()
+        except ValueError as e:
+            messagebox.showerror("Invalid Voice Base", str(e), parent=self.root)
+            return
+
         compiler = VridgeCompiler(original_header=self.original_header)
         try:
-            compiler.compile_script(self.nodes, output_file=filepath)
+            compiler.compile_script(self.nodes, output_file=filepath, voice_base=voice_base)
             messagebox.showinfo("Success", f"Compiled successfully!\nSaved to: {filepath}", parent=self.root)
         except Exception as e:
             messagebox.showerror("Compile Error", f"An error occurred:\n{str(e)}", parent=self.root)
@@ -1495,15 +1874,15 @@ class AlbumTextTab(tk.Frame):
             saved_meta = None
             if os.path.exists(meta_path):
                 with open(meta_path, "r", encoding="utf-8") as mf:
-                    saved_meta = json.load(mf)
+                    saved_meta = normalize_album_meta(json.load(mf))
 
             if ext_seg is not None and saved_meta is not None:
                 meta = saved_meta
             else:
                 try:
                     meta = detect_album_table(data, elf_info, ext_seg)
-                    if saved_meta and saved_meta.get("table_start") == meta["table_start"]:
-                        meta["pool_end"] = max(meta["pool_end"], saved_meta["pool_end"])
+                    if saved_meta and saved_meta.get("table_va") == meta["table_va"]:
+                        meta["pool_end_va"] = max(meta["pool_end_va"], saved_meta["pool_end_va"])
                     with open(meta_path, "w", encoding="utf-8") as mf:
                         json.dump(meta, mf, indent=2)
                 except ValueError as detect_err:
@@ -1514,29 +1893,33 @@ class AlbumTextTab(tk.Frame):
 
             items = []
 
-            locked_ids, _ = read_lt_string(data, LOCKED_OFF)
+            locked_foff = vaddr_to_file(LOCKED_VA, load_segs)
+            locked_ids, _ = read_lt_string(data, locked_foff)
             if locked_ids is not None:
                 locked_text = decode_lt_ids(locked_ids)
                 items.append({
                     "is_locked": True,
                     "idx": -1,
-                    "ptr_off": LOCKED_OFF,
+                    "ptr_va": LOCKED_VA,
                     "orig_text": locked_text,
                     "text": locked_text,
                 })
 
             for i in range(meta["count"]):
-                ptr_off = meta["table_start"] + i * meta["stride"]
-                vaddr = struct.unpack_from("<I", data, ptr_off)[0]
+                ptr_va = meta["table_va"] + i * meta["stride"]
+                ptr_foff = vaddr_to_file(ptr_va, load_segs)
+                if ptr_foff is None:
+                    raise ValueError(f"Album pointer #{i + 1} at RAM 0x{ptr_va:08X} is outside ELF PT_LOAD segments.")
+                vaddr = struct.unpack_from("<I", data, ptr_foff)[0]
                 foff = vaddr_to_file(vaddr, load_segs)
                 ids, _ = read_lt_string(data, foff)
                 if ids is None:
-                    raise ValueError(f"Entry #{i + 1} at pointer 0x{ptr_off:X} (RAM 0x{vaddr:08X}) did not decode as LT.BIN text.")
+                    raise ValueError(f"Entry #{i + 1} at pointer RAM 0x{ptr_va:08X} (-> 0x{vaddr:08X}) did not decode as LT.BIN text.")
                 text = decode_lt_ids(ids)
                 items.append({
                     "is_locked": False,
                     "idx": i,
-                    "ptr_off": ptr_off,
+                    "ptr_va": ptr_va,
                     "orig_text": text,
                     "text": text,
                 })
@@ -1550,16 +1933,21 @@ class AlbumTextTab(tk.Frame):
             self.current_idx = None
 
             if ext_seg is not None:
+                # Auto-migrate legacy 0x01F00000 placement out of the 1 MB stack zone on next save
+                display_va = DEFAULT_EXT_VADDR if ext_seg["vaddr"] >= STACK_BOTTOM_VA else ext_seg["vaddr"]
                 self.ent_vaddr.delete(0, tk.END)
-                self.ent_vaddr.insert(0, f"0x{ext_seg['vaddr']:08X}")
+                self.ent_vaddr.insert(0, f"0x{display_va:08X}")
+            else:
+                self.ent_vaddr.delete(0, tk.END)
+                self.ent_vaddr.insert(0, f"0x{DEFAULT_EXT_VADDR:08X}")
 
             self.refresh_listbox()
-            pool_cap = meta["pool_end"] - meta["pool_start"]
+            pool_cap = meta["pool_end_va"] - meta["pool_start_va"]
             ext_note = f" | Extended Seg @ 0x{ext_seg['vaddr']:08X}" if ext_seg else ""
             self.lbl_info.config(
                 text=(
-                    f"Loaded {os.path.basename(path)} | Table: 0x{meta['table_start']:X} "
-                    f"({meta['count']} entries) | Orig Pool: 0x{meta['pool_start']:X}-0x{meta['pool_end']:X} ({pool_cap:,}B){ext_note}"
+                    f"Loaded {os.path.basename(path)} | Table: 0x{meta['table_va']:08X} "
+                    f"({meta['count']} entries) | Orig Pool: 0x{meta['pool_start_va']:08X}-0x{meta['pool_end_va']:08X} ({pool_cap:,}B){ext_note}"
                 ),
                 fg="darkblue",
             )
@@ -1579,7 +1967,16 @@ class AlbumTextTab(tk.Frame):
             f"Program Headers: {self.elf_info['e_phnum']} @ 0x{self.elf_info['e_phoff']:X}\n",
         ]
         for ph in self.elf_info["pheaders"]:
-            tag = " [SHANALBM EXT]" if (self.ext_seg and ph["idx"] == self.ext_seg["ph_idx"]) else ""
+            tag = ""
+            off = ph["offset"]
+            if ph["type"] == 1 and ph["filesz"] >= 8 and off + 8 <= len(self.slps_data):
+                sig = self.slps_data[off : off + 8]
+                if sig == EXT_MAGIC:
+                    tag = " [SHANALBM EXT]"
+                elif sig[:4] == b"SHSP":
+                    tag = " [SHSP SPRITES]"
+                elif sig[:4] == b"SHCH":
+                    tag = " [SHCH CHAPTERS]"
             ram_end = ph["vaddr"] + ph["memsz"]
             lines.append(
                 f"PH #{ph['idx']} (type={ph['type']}){tag}:\n"
@@ -1602,9 +1999,9 @@ class AlbumTextTab(tk.Frame):
         item = self.items[list_idx]
 
         if item["is_locked"]:
-            self.lbl_entry.config(text=f"Selected: [LOCKED] @ 0x{LOCKED_OFF:X} (in-place, max 11 chars)")
+            self.lbl_entry.config(text=f"Selected: [LOCKED] @ RAM 0x{LOCKED_VA:08X} (in-place, max 11 chars)")
         else:
-            self.lbl_entry.config(text=f"Selected Entry: #{item['idx'] + 1:03d}  (Ptr @ 0x{item['ptr_off']:X})")
+            self.lbl_entry.config(text=f"Selected Entry: #{item['idx'] + 1:03d}  (Ptr @ RAM 0x{item['ptr_va']:08X})")
 
         self.txt_orig.config(state=tk.NORMAL)
         self.txt_orig.delete("1.0", tk.END)
@@ -1656,7 +2053,7 @@ class AlbumTextTab(tk.Frame):
         if item["is_locked"] and len(encoded) > LOCKED_CAP:
             messagebox.showerror(
                 "Locked Placeholder Too Long",
-                f"The [LOCKED] text at 0x{LOCKED_OFF:X} is fixed in place (max 11 characters).\n"
+                f"The [LOCKED] text at RAM 0x{LOCKED_VA:08X} is fixed in place (max 11 characters).\n"
                 f"Your text is {len(encoded)//2 - 1} characters.",
                 parent=self.root,
             )
@@ -1688,7 +2085,7 @@ class AlbumTextTab(tk.Frame):
             self.on_select()
 
     def build_packed_pools(self):
-        cap = self.meta["pool_end"] - self.meta["pool_start"]
+        cap = self.meta["pool_end_va"] - self.meta["pool_start_va"]
         orig_pool = bytearray()
         ext_pool = bytearray()
         ptr_map = {}
@@ -1717,7 +2114,7 @@ class AlbumTextTab(tk.Frame):
     def update_pool_status(self):
         if not self.meta or not self.items:
             return
-        cap = self.meta["pool_end"] - self.meta["pool_start"]
+        cap = self.meta["pool_end_va"] - self.meta["pool_start_va"]
         try:
             orig_pool, ext_pool, _ = self.build_packed_pools()
             total = len(orig_pool) + len(ext_pool)
@@ -1755,9 +2152,9 @@ class AlbumTextTab(tk.Frame):
                     raise ValueError("[LOCKED] text exceeds its fixed 24-byte slot (max 11 characters).")
 
             orig_pool, ext_pool, ptr_map = self.build_packed_pools()
-            pool_start = self.meta["pool_start"]
-            pool_end = self.meta["pool_end"]
-            cap = pool_end - pool_start
+            pool_start_va = self.meta["pool_start_va"]
+            pool_end_va = self.meta["pool_end_va"]
+            cap = pool_end_va - pool_start_va
 
             if len(ext_pool) > 0 and not self.var_extend.get():
                 messagebox.showerror(
@@ -1768,85 +2165,141 @@ class AlbumTextTab(tk.Frame):
                 )
                 return
 
-            e_phoff = self.elf_info["e_phoff"]
-            e_phentsize = self.elf_info["e_phentsize"]
-            if self.ext_seg is not None:
-                orig_eof = self.ext_seg["orig_eof"]
-                base_phnum = self.elf_info["e_phnum"] - 1
-                base_load_segs = [s for s in self.elf_info["load_segs"] if s["idx"] != self.ext_seg["ph_idx"]]
-                out_data = bytearray(self.slps_data[:orig_eof])
-                old_ph_off = e_phoff + base_phnum * e_phentsize
-                out_data[old_ph_off : old_ph_off + e_phentsize] = b"\x00" * e_phentsize
-                struct.pack_into("<H", out_data, 0x2C, base_phnum)
-            else:
-                orig_eof = len(self.slps_data)
-                base_phnum = self.elf_info["e_phnum"]
-                base_load_segs = list(self.elf_info["load_segs"])
-                out_data = bytearray(self.slps_data)
+            # Always re-read disk bytes so we never clobber edits from other tools (SHSP, SHCH, TextPatcher, BattleManager)
+            with open(self.slps_path, "rb") as f:
+                out_data = bytearray(f.read())
 
-            if locked_blob is not None:
-                out_data[LOCKED_OFF : LOCKED_OFF + LOCKED_CAP] = locked_blob + b"\x00" * (LOCKED_CAP - len(locked_blob))
+            bak_path = self.slps_path + ".bak"
+            if not os.path.exists(bak_path):
+                with open(bak_path, "wb") as bf:
+                    bf.write(out_data)
 
-            out_data[pool_start:pool_end] = orig_pool + b"\x00" * (cap - len(orig_pool))
+            elf_info = parse_elf_info(out_data)
+            ext_seg = find_existing_ext_segment(out_data, elf_info)
 
             ext_vaddr = None
             if len(ext_pool) > 0:
                 try:
                     ext_vaddr = int(self.ent_vaddr.get().strip(), 0)
                 except ValueError:
-                    raise ValueError("Overflow RAM address must be a valid hex address (e.g. 0x01F00000).")
+                    raise ValueError("Overflow RAM address must be a valid hex address (e.g. 0x01EE0000).")
 
                 if ext_vaddr % 16 != 0:
                     raise ValueError("Overflow RAM address must be 16-byte aligned (end in 0).")
-                if not (0x00100000 <= ext_vaddr < 0x01FC0000):
-                    raise ValueError("Overflow RAM address must be between 0x00100000 and 0x01FC0000.")
 
-                ext_blob = EXT_MAGIC + struct.pack("<II", orig_eof, 0) + ext_pool
+                orig_eof_marker = ext_seg["orig_eof"] if ext_seg else len(out_data)
+                ext_blob = EXT_MAGIC + struct.pack("<II", orig_eof_marker, 0) + ext_pool
                 if len(ext_blob) % 16 != 0:
                     ext_blob += b"\x00" * (16 - (len(ext_blob) % 16))
 
-                for seg in base_load_segs:
+                if not (0x00100000 <= ext_vaddr and ext_vaddr + len(ext_blob) <= STACK_BOTTOM_VA):
+                    raise ValueError(
+                        f"Overflow RAM 0x{ext_vaddr:08X}..0x{ext_vaddr + len(ext_blob):08X} must stay "
+                        f"between 0x00100000 and 0x{STACK_BOTTOM_VA:08X} (below the 1 MB PS2 stack)."
+                    )
+
+                for seg in elf_info["pheaders"]:
+                    if seg["type"] != 1 or seg["memsz"] == 0:
+                        continue
+                    if ext_seg is not None and seg["idx"] == ext_seg["ph_idx"]:
+                        continue
                     seg_start = seg["vaddr"]
                     seg_end = seg["vaddr"] + seg["memsz"]
                     if not (ext_vaddr + len(ext_blob) <= seg_start or ext_vaddr >= seg_end):
                         raise ValueError(
                             f"Overflow RAM 0x{ext_vaddr:08X} overlaps existing ELF segment "
-                            f"0x{seg_start:08X}..0x{seg_end:08X}."
+                            f"PH#{seg['idx']} (0x{seg_start:08X}..0x{seg_end:08X})."
                         )
 
-                new_ph_off = e_phoff + base_phnum * e_phentsize
-                min_p_offset = min(seg["offset"] for seg in base_load_segs if seg["offset"] > 0)
-                if new_ph_off + e_phentsize > min_p_offset or any(b != 0 for b in out_data[new_ph_off : new_ph_off + e_phentsize]):
-                    raise ValueError(
-                        f"No free 32-byte slot in the ELF Program Header table at 0x{new_ph_off:X} "
-                        f"(first segment starts at 0x{min_p_offset:X})."
+                if ext_seg is None:
+                    # Make room for a new PH without breaking PS2 0x80 alignment
+                    ensure_phdr_room(out_data)
+                    elf_info = parse_elf_info(out_data)
+                    e_phoff = elf_info["e_phoff"]
+                    e_phentsize = elf_info["e_phentsize"]
+                    e_phnum = elf_info["e_phnum"]
+                    new_ph_off = e_phoff + e_phnum * e_phentsize
+
+                    ext_file_off = (len(out_data) + 0x7F) & ~0x7F
+                    if ext_file_off > len(out_data):
+                        out_data.extend(b"\x00" * (ext_file_off - len(out_data)))
+                    out_data.extend(ext_blob)
+
+                    struct.pack_into(
+                        "<8I", out_data, new_ph_off,
+                        1, ext_file_off, ext_vaddr, ext_vaddr,
+                        len(ext_blob), len(ext_blob), 4, 0x80,
+                    )
+                    struct.pack_into("<H", out_data, 0x2C, e_phnum + 1)
+                else:
+                    # Update existing SHANALBM PH in-place (never truncates segments appended after it)
+                    ph_off = elf_info["e_phoff"] + ext_seg["ph_idx"] * elf_info["e_phentsize"]
+                    if ext_seg["offset"] + ext_seg["filesz"] == len(out_data):
+                        out_data[ext_seg["offset"] :] = ext_blob
+                        ext_file_off = ext_seg["offset"]
+                        new_filesz = len(ext_blob)
+                    elif len(ext_blob) <= ext_seg["filesz"]:
+                        padded = ext_blob + b"\x00" * (ext_seg["filesz"] - len(ext_blob))
+                        out_data[ext_seg["offset"] : ext_seg["offset"] + ext_seg["filesz"]] = padded
+                        ext_file_off = ext_seg["offset"]
+                        new_filesz = ext_seg["filesz"]
+                    else:
+                        ext_file_off = (len(out_data) + 0x7F) & ~0x7F
+                        if ext_file_off > len(out_data):
+                            out_data.extend(b"\x00" * (ext_file_off - len(out_data)))
+                        out_data.extend(ext_blob)
+                        new_filesz = len(ext_blob)
+
+                    struct.pack_into(
+                        "<8I", out_data, ph_off,
+                        1, ext_file_off, ext_vaddr, ext_vaddr,
+                        new_filesz, new_filesz, 4, 0x80,
                     )
 
-                ext_file_off = (len(out_data) + 0xF) & ~0xF
-                if ext_file_off > len(out_data):
-                    out_data.extend(b"\x00" * (ext_file_off - len(out_data)))
-                out_data.extend(ext_blob)
+                elf_info = parse_elf_info(out_data)
+                if ext_vaddr >= 0x01000000:
+                    cap_crt0_heap_top(out_data, elf_info["load_segs"], ext_vaddr)
+            elif ext_seg is not None:
+                # Everything fits back in the original pool: only pop PH if safely at EOF & last PH
+                is_last_ph = ext_seg["ph_idx"] == (elf_info["e_phnum"] - 1)
+                at_eof = (ext_seg["offset"] + ext_seg["filesz"]) == len(out_data)
+                if is_last_ph and at_eof:
+                    other_end = max(
+                        (ph["offset"] + ph["filesz"] for ph in elf_info["pheaders"]
+                         if ph["idx"] != ext_seg["ph_idx"] and ph["filesz"] > 0),
+                        default=0,
+                    )
+                    trunc_at = ext_seg["orig_eof"] if (other_end <= ext_seg["orig_eof"] <= ext_seg["offset"]) else ext_seg["offset"]
+                    del out_data[trunc_at:]
+                    ph_off = elf_info["e_phoff"] + ext_seg["ph_idx"] * elf_info["e_phentsize"]
+                    out_data[ph_off : ph_off + elf_info["e_phentsize"]] = b"\x00" * elf_info["e_phentsize"]
+                    struct.pack_into("<H", out_data, 0x2C, elf_info["e_phnum"] - 1)
+                else:
+                    # Keep PH slot intact (non-destructive) so other segments aren't disturbed
+                    clear_len = ext_seg["filesz"] - EXT_HDR_SIZE
+                    if clear_len > 0:
+                        out_data[ext_seg["offset"] + EXT_HDR_SIZE : ext_seg["offset"] + ext_seg["filesz"]] = b"\x00" * clear_len
+                elf_info = parse_elf_info(out_data)
 
-                struct.pack_into(
-                    "<8I", out_data, new_ph_off,
-                    1, ext_file_off, ext_vaddr, ext_vaddr,
-                    len(ext_blob), len(ext_blob), 4, 0x10,
-                )
-                struct.pack_into("<H", out_data, 0x2C, base_phnum + 1)
+            # Resolve all PH[0] targets dynamically via updated PT_LOAD headers
+            load_segs = elf_info["load_segs"]
+            if locked_blob is not None:
+                locked_foff = vaddr_to_file(LOCKED_VA, load_segs)
+                out_data[locked_foff : locked_foff + LOCKED_CAP] = locked_blob + b"\x00" * (LOCKED_CAP - len(locked_blob))
+
+            pool_start_foff = vaddr_to_file(pool_start_va, load_segs)
+            out_data[pool_start_foff : pool_start_foff + cap] = orig_pool + b"\x00" * (cap - len(orig_pool))
 
             for item in self.items:
                 if item["is_locked"]:
                     continue
                 which, rel_off = ptr_map[item["idx"]]
                 if which == "orig":
-                    new_vaddr = file_to_vaddr(pool_start + rel_off, base_load_segs)
+                    new_vaddr = pool_start_va + rel_off
                 else:
                     new_vaddr = ext_vaddr + EXT_HDR_SIZE + rel_off
-                struct.pack_into("<I", out_data, item["ptr_off"], new_vaddr)
-
-            bak_path = self.slps_path + ".bak"
-            if not os.path.exists(bak_path):
-                shutil.copy2(self.slps_path, bak_path)
+                ptr_foff = vaddr_to_file(item["ptr_va"], load_segs)
+                struct.pack_into("<I", out_data, ptr_foff, new_vaddr)
 
             with open(self.slps_path, "wb") as f:
                 f.write(out_data)
@@ -1869,7 +2322,7 @@ class AlbumTextTab(tk.Frame):
             else:
                 msg = (
                     f"Patched all titles inside original pool ({len(orig_pool):,} / {cap:,} bytes).\n"
-                    f"SLPS file size unchanged ({len(out_data):,} bytes)."
+                    f"SLPS size: {len(out_data):,} bytes."
                 )
             messagebox.showinfo("Saved", msg, parent=self.root)
         except Exception as e:

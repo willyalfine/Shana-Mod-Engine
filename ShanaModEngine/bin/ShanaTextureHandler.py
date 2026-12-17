@@ -1,4 +1,4 @@
-import tkinter as tk
+﻿import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 import struct
@@ -298,7 +298,9 @@ def ensure_sprite_tables_relocated(data: bytearray):
         for lui_va, addiu_va in SLPS_SPRITE_META[stype][key]:
             patch_mips_lui_addiu(data, new_segs, lui_va, addiu_va, target_va)
     # Cap SetupHeap() at SLPS_SPRITE_EXT_VADDR (0x01E80000) so malloc/sbrk never overlaps our segment
-    patch_mips_lui_addiu(data, new_segs, 0x001001D4, 0x001001DC, SLPS_SPRITE_EXT_VADDR - 0x00352B80)
+    # Replace the hardcoded 0x00352B80 line with:
+    cur_heap_base = read_mips_lui_addiu(data, new_segs, 0x001001D0, 0x001001D8)
+    patch_mips_lui_addiu(data, new_segs, 0x001001D4, 0x001001DC, SLPS_SPRITE_EXT_VADDR - cur_heap_base)
 
 def parse_elf_load_segs(data: bytes):
     if len(data) < 0x34 or data[:4] != b"\x7fELF":
