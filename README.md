@@ -1,4 +1,4 @@
-# Shana-Mod-Engine
+# Shana Mod Engine
 A hub for modifying the Playstation 2 version of Shakugan No Shana
 
 
@@ -6,13 +6,16 @@ These are the tools I used in the latter half of translation.  They're vibecoded
 
 
 Usage:
-You will need Python to use this program.  For the most part, most things are installed when you launch the program, but a few aren't since they use something outside of Github.  The program should give a link for that.  There's a text file included (Readme.txt) that explains some of the tools further.
+You will need Python to use this program.  For the most part, most things are installed when you launch the program, but a few aren't since they use something outside of Github.  The program should give a link for that.
 
 
 Just so it's not confusing, the Mod Engine is in the main branch.  If you're here for the Willy Translation (English Patch), the Releases tab will have it.  You will need a copy of Shakugan No Shana for the PS2 and the XDeltaPatcher.  The only file I'll be providing is the XDelta patch file.
 
 
-Thank you for showing interest in this project.  For now, I'll be focusing on other things, so there may not be many updates going forward.
+Thank you for showing interest in this project!
 
 
-Also, the reason it's a Github release is because I don't know where to upload this patch.
+I'm going through a lot of the code via a SLPS scanner me and Gemini made (with Gemini's help, since I don't know MIPS that well), so more of the engine can be messed with, hopefully allowing me and whoever else wants to mess around an easier way to making a full romhack.  I'm fairly certain the new SoundManager will work, but I haven't stress tested it yet.
+
+
+To anyone interested in a full hack that is custom, I am drafting a new story based on the first season of the anime, but an alternate timeline set in New York.  I'll update with more info if/when I start fully writing and testing.  The name I'm giving it for now is "Shakugan No Shana A: Ny3".  I've only made most of a story outline, and I'm unsure how things will turn out yet.
