@@ -19,3 +19,6 @@ I'm going through a lot of the code via a SLPS scanner me and Gemini made (with 
 
 
 To anyone interested in a full hack that is custom, I am drafting a new story based on the first season of the anime, but an alternate timeline set in New York.  I'll update with more info if/when I start fully writing and testing.  The name I'm giving it for now is "Shakugan No Shana A: Ny3".  I've only made most of a story outline, and I'm unsure how things will turn out yet.
+
+
+I would be curious to see if there are other MediaWorks VNs that use a similar system.  Feel free to try it on something, though it's very likely most programs won't work with it (at most, if you notice something like an AFS with script files or SFD, you may be able to extract them or look at them if they use the same layout as Shana).
