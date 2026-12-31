@@ -960,8 +960,201 @@ def format_slps_inspection_lines(info: dict, raw_data: bytes, source_path: str =
 
 
 # ==========================================
+# FOLDER SCANNING & SLPS PATCH HELPERS
+# ==========================================
+
+def find_entry_ci(directory: str, target_name: str):
+    """Case-insensitive file or subfolder lookup inside `directory`."""
+    if not directory or not os.path.isdir(directory):
+        return None
+    direct = os.path.join(directory, target_name)
+    if os.path.exists(direct):
+        return direct
+    t_low = target_name.lower()
+    try:
+        for entry in os.listdir(directory):
+            if entry.lower() == t_low:
+                return os.path.join(directory, entry)
+    except OSError:
+        pass
+    return None
+
+
+def find_slps_in_folder(folder_path: str):
+    """
+    Returns the full path to SLPS_255.99 inside `folder_path` if present as a file,
+    or None if the folder does not contain SLPS_255.99.
+    """
+    cand = find_entry_ci(folder_path, "SLPS_255.99")
+    if cand and os.path.isfile(cand):
+        return cand
+    return None
+
+
+def scan_slps_folders(base_dir: str, extra_folders=None):
+    """
+    Scans `base_dir` (plus any user-browsed `extra_folders`) and returns a list of
+    (display_label, full_folder_path) ONLY for directories that contain SLPS_255.99.
+    Folders without SLPS_255.99 are skipped.
+    """
+    found = []
+    seen_norm = set()
+
+    if base_dir and os.path.isdir(base_dir):
+        try:
+            entries = sorted(
+                os.listdir(base_dir),
+                key=lambda s: (not s.startswith("@"), s.lower()),
+            )
+        except OSError:
+            entries = []
+
+        for entry in entries:
+            full_path = os.path.abspath(os.path.join(base_dir, entry))
+            if os.path.isdir(full_path) and find_slps_in_folder(full_path):
+                norm = os.path.normcase(full_path)
+                if norm not in seen_norm:
+                    seen_norm.add(norm)
+                    found.append((entry, full_path))
+
+    if extra_folders:
+        for ext_path in list(extra_folders):
+            if not ext_path:
+                continue
+            full_path = os.path.abspath(ext_path)
+            if os.path.isdir(full_path) and find_slps_in_folder(full_path):
+                norm = os.path.normcase(full_path)
+                if norm not in seen_norm:
+                    seen_norm.add(norm)
+                    bname = os.path.basename(full_path) or full_path
+                    found.append((f"{bname}  [{full_path}]", full_path))
+
+    return found
+
+
+def resolve_dump_folder_and_slps(selected_dir: str):
+    """
+    Validates a user-selected game dump directory and locates SLPS_255.99.
+    Automatically steps up one level if the user accidentally selected DATA/.
+    """
+    norm_dir = os.path.abspath(selected_dir)
+    slps_path = find_slps_in_folder(norm_dir)
+    if slps_path:
+        return norm_dir, slps_path
+
+    # Handle accidental selection of the DATA subfolder inside a valid game dump
+    if os.path.basename(norm_dir).upper() in ("DATA", "MODULES", "IOP"):
+        parent_dir = os.path.dirname(norm_dir)
+        parent_slps = find_slps_in_folder(parent_dir)
+        if parent_slps:
+            return parent_dir, parent_slps
+
+    if find_entry_ci(norm_dir, "SLPS_255.99;1"):
+        raise FileNotFoundError(
+            f"Found 'SLPS_255.99;1' with an ISO9660 ';1' suffix in:\n{norm_dir}\n\n"
+            "Please extract your game files without ';1' version suffixes (or rename it to 'SLPS_255.99')."
+        )
+
+    raise FileNotFoundError(
+        f"Could not find SLPS_255.99 inside:\n{norm_dir}\n\n"
+        "Only folders containing SLPS_255.99 can be loaded."
+    )
+
+
+def find_data_afs_path(dump_folder: str, afs_filename: str) -> str:
+    """Resolves DATA/<afs_filename> case-insensitively inside `dump_folder`."""
+    data_dir = find_entry_ci(dump_folder, "DATA")
+    if data_dir and os.path.isdir(data_dir):
+        found = find_entry_ci(data_dir, afs_filename)
+        if found and os.path.isfile(found):
+            return found
+        return os.path.join(data_dir, afs_filename)
+    return os.path.join(dump_folder, "DATA", afs_filename)
+
+
+def is_md5_bypass_active(slps_data: bytes) -> bool:
+    """Returns True if MD5_BYPASS_BYTES is already patched at 0x0019BCA0."""
+    segs = parse_elf_load_segs(slps_data)
+    md5_off = elf_vaddr_to_file(0x0019BCA0, segs)
+    if md5_off is None or md5_off + len(MD5_BYPASS_BYTES) > len(slps_data):
+        return False
+    return slps_data[md5_off : md5_off + 16] == MD5_BYPASS_BYTES[:16]
+
+
+def apply_md5_bypass_patch(slps_path: str, cache_dir: str = None) -> bool:
+    """
+    Applies MD5_BYPASS_BYTES at 0x0019BCA0 in SLPS_255.99.
+    Returns True if MD5 bypass was already active before patching, False otherwise.
+    """
+    with open(slps_path, "r+b") as f:
+        slps_data = f.read()
+        segs = parse_elf_load_segs(slps_data)
+        discover_or_load_extra_sector_xrefs(slps_data, segs, cache_dir=cache_dir)
+        md5_off = elf_vaddr_to_file(0x0019BCA0, segs)
+        if md5_off is None or md5_off + len(MD5_BYPASS_BYTES) > len(slps_data):
+            raise ValueError("Could not resolve MD5 check address (0x0019BCA0) in SLPS_255.99.")
+        already_patched = (slps_data[md5_off : md5_off + len(MD5_BYPASS_BYTES)] == MD5_BYPASS_BYTES)
+        f.seek(md5_off)
+        f.write(MD5_BYPASS_BYTES)
+    return already_patched
+
+
+def resolve_rebuilder_target_from_folder(dump_folder: str):
+    """
+    Extracts (rebuilder_dir, name_no_ext, has_filelist) from a PS2 ISO Rebuilder
+    dump folder (e.g., '<dir>/@Shana.iso' -> ('<dir>', 'Shana', True/False)).
+    Raises ValueError if `dump_folder` is not formatted as an '@<Name>' folder
+    or contains spaces incompatible with PS2 ISO Rebuilder.
+    """
+    norm_folder = os.path.abspath(dump_folder)
+    folder_name = os.path.basename(norm_folder)
+    rebuilder_dir = os.path.dirname(norm_folder)
+
+    if not folder_name.startswith("@") or len(folder_name) <= 1:
+        raise ValueError(
+            f"The selected folder '{folder_name}' is not a PS2 ISO Rebuilder dump folder "
+            "(expected a folder named '@<ISO_Name>.iso').\n\n"
+            "PS2 ISO Rebuilder needs the '@<ISO_Name>.iso' folder and FILELIST created by 'Dump ISO...'.\n\n"
+            "To patch SLPS_255.99 without building an ISO, click 'Update SLPS; Don't Rebuild ISO' instead."
+        )
+
+    raw_iso_name = folder_name[1:]
+    if raw_iso_name.lower().endswith(".iso"):
+        name_no_ext = raw_iso_name[:-4]
+    else:
+        name_no_ext = raw_iso_name
+
+    if not name_no_ext or " " in name_no_ext:
+        raise ValueError(
+            f"The dump target name '{name_no_ext}' contains spaces (or is empty).\n\n"
+            "PS2 ISO Rebuilder crashes if filenames contain spaces."
+        )
+
+    has_filelist = False
+    if os.path.isdir(rebuilder_dir):
+        try:
+            for fn in os.listdir(rebuilder_dir):
+                if "filelist" in fn.lower() and os.path.isfile(os.path.join(rebuilder_dir, fn)):
+                    has_filelist = True
+                    break
+        except OSError:
+            pass
+
+    return rebuilder_dir, name_no_ext, has_filelist
+
+
+def _escape_vbs_sendkeys(text: str) -> str:
+    """Escapes special VBScript WshShell.SendKeys metacharacters."""
+    specials = set("+^%~()[]{}")
+    return "".join(f"{{{ch}}}" if ch in specials else ch for ch in text)
+
+
+# ==========================================
 # SHANA ISO STUDIO GUI (WITH SLPS INFO TAB)
 # ==========================================
+
+NO_FOLDERS_PLACEHOLDER = "No folders with SLPS_255.99 found"
+
 
 class ShanaIsoHandler(tk.Tk):
     def __init__(self):
@@ -986,6 +1179,8 @@ class ShanaIsoHandler(tk.Tk):
 
         self.base_dir = os.path.dirname(os.path.abspath(__file__))
         self.rebuilder_path = None
+        self.folder_map = {}
+        self.extra_folders = []
         self.custom_inspect_slps_path = None
 
         self.setup_ui()
@@ -1006,7 +1201,7 @@ class ShanaIsoHandler(tk.Tk):
 
         self.lbl_banner_detail = tk.Label(
             self.banner_frame,
-            text="Select an extracted ISO or browse to SLPS_255.99.",
+            text="Select a game folder with SLPS_255.99, click 'Browse...', or dump an ISO.",
             font=("Segoe UI", 9, "bold"),
             bg="#e9ecef",
             fg="#343a40",
@@ -1030,38 +1225,56 @@ class ShanaIsoHandler(tk.Tk):
         self.tab_main = ttk.Frame(self.notebook)
         self.tab_info = ttk.Frame(self.notebook)
 
-        self.notebook.add(self.tab_main, text="1. ISO & SLPS Patcher")
+        self.notebook.add(self.tab_main, text="1. Folder & SLPS Patcher")
         self.notebook.add(self.tab_info, text="2. SLPS Info (Live Code Inspector)")
 
         self._build_main_tab()
         self._build_info_tab()
 
-        self.refresh_iso_list()
+        self.refresh_folder_list()
 
     def _build_main_tab(self):
         tk.Label(self.tab_main, text="Dump / Patch / Rebuild Shana ISO", font=("Georgia", 14, "bold")).pack(pady=(16, 8))
 
-        # --- ISO Selection Frame ---
+        # --- Game Folder Selection Frame (only lists folders containing SLPS_255.99) ---
         frame1 = tk.Frame(self.tab_main)
         frame1.pack(pady=6)
 
-        tk.Label(frame1, text="Base ISO File:", font=("Georgia", 10)).grid(row=0, column=0, padx=5)
+        tk.Label(frame1, text="Game Folder:", font=("Georgia", 10)).grid(row=0, column=0, padx=5)
 
-        self.cbo_iso = ttk.Combobox(frame1, state="readonly", width=42, font=("Georgia", 9))
-        self.cbo_iso.grid(row=0, column=1, padx=5)
-        self.cbo_iso.bind("<<ComboboxSelected>>", self.on_iso_selected)
+        self.cbo_folder = ttk.Combobox(frame1, state="readonly", width=36, font=("Georgia", 9))
+        self.cbo_folder.grid(row=0, column=1, padx=5)
+        self.cbo_folder.bind("<<ComboboxSelected>>", self.on_folder_selected)
 
-        tk.Button(frame1, text="Refresh", command=self.refresh_iso_list, font=("Georgia", 9)).grid(row=0, column=2, padx=5)
+        self.btn_refresh = tk.Button(frame1, text="Refresh", command=self.refresh_folder_list, font=("Georgia", 9))
+        self.btn_refresh.grid(row=0, column=2, padx=3)
 
-        self.btn_extract = tk.Button(
-            self.tab_main,
-            text="Dump ISO and patch MD5",
-            command=self.run_extract_patch,
+        self.btn_browse_folder = tk.Button(frame1, text="Browse...", command=self.browse_dump_folder, font=("Georgia", 9))
+        self.btn_browse_folder.grid(row=0, column=3, padx=3)
+
+        # --- Separate Dump ISO & Patch MD5 Buttons ---
+        frame_prereq = tk.Frame(self.tab_main)
+        frame_prereq.pack(pady=10)
+
+        self.btn_dump_iso = tk.Button(
+            frame_prereq,
+            text="Dump ISO...",
+            command=self.run_dump_iso,
+            bg="#d0ebff",
+            font=("Georgia", 11, "bold"),
+            width=17,
+        )
+        self.btn_dump_iso.grid(row=0, column=0, padx=(0, 6))
+
+        self.btn_patch_md5 = tk.Button(
+            frame_prereq,
+            text="Patch MD5",
+            command=self.run_patch_md5,
             bg="lightblue",
             font=("Georgia", 11, "bold"),
-            width=36,
+            width=17,
         )
-        self.btn_extract.pack(pady=10)
+        self.btn_patch_md5.grid(row=0, column=1, padx=(6, 0))
 
         # --- Memory Allocator Frame ---
         frame2 = tk.Frame(self.tab_main)
@@ -1112,8 +1325,8 @@ class ShanaIsoHandler(tk.Tk):
 
         tk.Button(
             bar,
-            text="Reload ISO's SLPS",
-            command=self.reload_iso_slps_info,
+            text="Reload Folder's SLPS",
+            command=self.reload_folder_slps_info,
             bg="lightblue",
             font=("Segoe UI", 9, "bold"),
         ).pack(side=tk.LEFT, padx=(0, 4))
@@ -1166,24 +1379,115 @@ class ShanaIsoHandler(tk.Tk):
         self.txt_info.tag_config("plain",         foreground="#e6e9ef")
 
     def _set_action_buttons_state(self, state):
-        self.btn_extract.config(state=state)
+        self.btn_dump_iso.config(state=state)
+        self.btn_patch_md5.config(state=state)
         self.btn_patch_mem.config(state=state)
         self.btn_update_slps.config(state=state)
         self.btn_rebuild.config(state=state)
+        self.btn_refresh.config(state=state)
+        self.btn_browse_folder.config(state=state)
+        self.cbo_folder.config(state="disabled" if state == tk.DISABLED else "readonly")
 
     def _set_banner_appearance(self, bg_col: str, badge_txt: str, badge_fg: str, detail_txt: str, detail_fg: str = "#1f2933"):
         self.banner_frame.config(bg=bg_col)
         self.lbl_banner_badge.config(text=badge_txt, bg=bg_col, fg=badge_fg)
         self.lbl_banner_detail.config(text=detail_txt, bg=bg_col, fg=detail_fg)
 
-    def reload_iso_slps_info(self):
+    def get_selected_folder_path(self):
+        """Returns the full path of the currently selected SLPS game folder, or None."""
+        lbl = self.cbo_folder.get()
+        if not lbl or lbl == NO_FOLDERS_PLACEHOLDER:
+            return None
+        folder_path = self.folder_map.get(lbl)
+        if folder_path and os.path.isdir(folder_path) and find_slps_in_folder(folder_path):
+            return folder_path
+        return None
+
+    def refresh_folder_list(self, select_path: str = None):
+        """
+        Scans `self.base_dir` (and any browsed external folders) for folders that
+        contain SLPS_255.99, skipping all unrelated folders.
+        """
+        prev_selected = select_path or self.get_selected_folder_path()
+
+        # Prune any browsed external folders that no longer exist or lost SLPS_255.99
+        self.extra_folders = [
+            p for p in self.extra_folders
+            if p and os.path.isdir(p) and find_slps_in_folder(p)
+        ]
+
+        discovered = scan_slps_folders(self.base_dir, extra_folders=self.extra_folders)
+        self.folder_map = {label: full_path for label, full_path in discovered}
+        labels = [label for label, _ in discovered]
+        self.cbo_folder["values"] = labels
+
+        if labels:
+            target_idx = 0
+            if prev_selected:
+                prev_norm = os.path.normcase(os.path.abspath(prev_selected))
+                for idx, (_, fpath) in enumerate(discovered):
+                    if os.path.normcase(fpath) == prev_norm:
+                        target_idx = idx
+                        break
+            self.cbo_folder.current(target_idx)
+            self.on_folder_selected()
+        else:
+            self.cbo_folder.set(NO_FOLDERS_PLACEHOLDER)
+            self.ent_kb.delete(0, tk.END)
+            self.ent_kb.insert(0, "96")
+            self.refresh_slps_info_view()
+
+    def browse_dump_folder(self):
+        """Allows selecting a game dump folder located outside `self.base_dir` (must contain SLPS_255.99)."""
+        selected_dir = filedialog.askdirectory(
+            title="Select Extracted Game Folder (containing SLPS_255.99)",
+            initialdir=self.get_selected_folder_path() or self.base_dir,
+        )
+        if not selected_dir:
+            return
+        try:
+            dump_folder, _ = resolve_dump_folder_and_slps(selected_dir)
+            base_norm = os.path.normcase(os.path.abspath(self.base_dir))
+            parent_norm = os.path.normcase(os.path.dirname(dump_folder))
+            if parent_norm != base_norm:
+                existing_norms = {os.path.normcase(os.path.abspath(p)) for p in self.extra_folders}
+                if os.path.normcase(dump_folder) not in existing_norms:
+                    self.extra_folders.append(dump_folder)
+            self.refresh_folder_list(select_path=dump_folder)
+            self.lbl_status.config(text=f"Selected folder: {os.path.basename(dump_folder)}", fg="green")
+        except Exception as e:
+            messagebox.showerror("Invalid Game Folder", str(e))
+
+    def on_folder_selected(self, event=None):
+        """Reads SLPS_255.99 inside the selected folder to auto-fill KB size and refresh SLPS Info."""
+        self.custom_inspect_slps_path = None
+        self.ent_kb.delete(0, tk.END)
+        self.ent_kb.insert(0, "96")
+
+        selected_folder = self.get_selected_folder_path()
+        if selected_folder:
+            slps_path = find_slps_in_folder(selected_folder)
+            if slps_path:
+                try:
+                    with open(slps_path, "rb") as f:
+                        slps_data = f.read()
+                    segs = parse_elf_load_segs(slps_data)
+                    byte_size = read_mips_lui_ori(slps_data, segs, 0x001AC294, 0x001AC29C)
+                    self.ent_kb.delete(0, tk.END)
+                    self.ent_kb.insert(0, str(byte_size // 1024))
+                except Exception:
+                    pass
+
+        self.refresh_slps_info_view()
+
+    def reload_folder_slps_info(self):
         self.custom_inspect_slps_path = None
         self.refresh_slps_info_view()
 
     def browse_custom_slps_info(self):
         p = filedialog.askopenfilename(
             title="Select SLPS_255.99 to Inspect",
-            initialdir=self.base_dir,
+            initialdir=self.get_selected_folder_path() or self.base_dir,
             filetypes=[("PS2 Executable", "SLPS_*.*"), ("All Files", "*.*")],
         )
         if not p:
@@ -1203,11 +1507,11 @@ class ShanaIsoHandler(tk.Tk):
     def _resolve_active_inspect_slps_path(self):
         if self.custom_inspect_slps_path and os.path.exists(self.custom_inspect_slps_path):
             return self.custom_inspect_slps_path, True
-        _, _, _, extracted_folder = self.get_iso_paths()
-        if extracted_folder:
-            cand = os.path.join(extracted_folder, "SLPS_255.99")
-            if os.path.exists(cand):
-                return cand, False
+        selected_folder = self.get_selected_folder_path()
+        if selected_folder:
+            slps_path = find_slps_in_folder(selected_folder)
+            if slps_path:
+                return slps_path, False
         return None, False
 
     def refresh_slps_info_view(self):
@@ -1220,15 +1524,16 @@ class ShanaIsoHandler(tk.Tk):
                 "#e9ecef",
                 "[NO SLPS]",
                 "#495057",
-                "Extracted SLPS_255.99 not found yet (dump an ISO or click 'Browse Other SLPS_255.99...').",
+                "No folder with SLPS_255.99 selected (place a dump folder here, click 'Browse...', or run 'Dump ISO...').",
                 "#495057",
             )
-            self.lbl_info_path.config(text="No extracted SLPS_255.99 found")
+            self.lbl_info_path.config(text="No SLPS_255.99 loaded")
             self.txt_info.insert(
                 tk.END,
                 "No SLPS_255.99 loaded yet.\n\n"
-                "• Select a dumped ISO on Tab 1, run 'Dump ISO and patch MD5', or\n"
-                "• Click 'Browse Other SLPS_255.99...' above to inspect any SLPS_255.99 executable.",
+                "• Select a game folder containing SLPS_255.99 on Tab 1 (or click 'Browse...'),\n"
+                "• Click 'Dump ISO...' on Tab 1 to extract a PS2 ISO with PS2 ISO Rebuilder, or\n"
+                "• Click 'Browse Other SLPS_255.99...' above to inspect any standalone SLPS_255.99 file.",
                 "stock",
             )
             self.txt_info.config(state=tk.DISABLED)
@@ -1270,46 +1575,6 @@ class ShanaIsoHandler(tk.Tk):
 
         self.txt_info.config(state=tk.DISABLED)
 
-    def refresh_iso_list(self):
-        iso_files = []
-        for f in os.listdir(self.base_dir):
-            full_path = os.path.join(self.base_dir, f)
-            if f.lower().endswith(".iso") and os.path.isfile(full_path):
-                iso_files.append(f)
-
-        self.cbo_iso["values"] = iso_files
-
-        if iso_files:
-            self.cbo_iso.current(0)
-            self.on_iso_selected()
-        else:
-            self.cbo_iso.set("No ISOs found in bin folder")
-            self.ent_kb.delete(0, tk.END)
-            self.ent_kb.insert(0, "96")
-            self.refresh_slps_info_view()
-
-    def on_iso_selected(self, event=None):
-        """Reads the SLPS inside the extracted folder to auto-fill KB size and refresh SLPS Info."""
-        self.custom_inspect_slps_path = None
-        self.ent_kb.delete(0, tk.END)
-        self.ent_kb.insert(0, "96")
-
-        iso_dir, base_name, name_no_ext, extracted_folder = self.get_iso_paths()
-        if extracted_folder:
-            slps_path = os.path.join(extracted_folder, "SLPS_255.99")
-            if os.path.exists(slps_path):
-                try:
-                    with open(slps_path, "rb") as f:
-                        slps_data = f.read()
-                    segs = parse_elf_load_segs(slps_data)
-                    byte_size = read_mips_lui_ori(slps_data, segs, 0x001AC294, 0x001AC29C)
-                    self.ent_kb.delete(0, tk.END)
-                    self.ent_kb.insert(0, str(byte_size // 1024))
-                except Exception:
-                    pass
-
-        self.refresh_slps_info_view()
-
     def verify_rebuilder_exists(self):
         possible_names = ["ps2_iso_rebuilder.exe", "ps2 iso rebuilder.exe", "PS2_ISO_Rebuilder.exe"]
         for name in possible_names:
@@ -1325,74 +1590,81 @@ class ShanaIsoHandler(tk.Tk):
         )
         return False
 
-    def get_iso_paths(self):
-        base_name = self.cbo_iso.get()
-        if not base_name or base_name == "No ISOs found in bin folder":
-            return None, None, None, None
-
-        iso_path = os.path.join(self.base_dir, base_name)
-        if not os.path.exists(iso_path):
-            return None, None, None, None
-
-        iso_dir = self.base_dir
-        name_no_ext = os.path.splitext(base_name)[0]
-
-        expected_folder = os.path.join(iso_dir, f"@{base_name}")
-        if not os.path.exists(expected_folder):
-            expected_folder = os.path.join(iso_dir, f"@{base_name.upper()}")
-
-        return iso_dir, base_name, name_no_ext, expected_folder
-
-    def run_rebuilder_subprocess(self, action_char, name_no_ext, iso_dir):
+    def run_rebuilder_subprocess(self, action_char, name_no_ext, working_dir):
         if " " in name_no_ext:
             raise Exception(
                 f"The ISO filename '{name_no_ext}' contains spaces.\n\n"
-                "The Rebuilder tool will crash if it detects spaces. Please rename your ISO (e.g., 'Shana.iso') and click Refresh."
+                "The Rebuilder tool will crash if it detects spaces. Please rename your ISO (e.g., 'Shana.iso') and try again."
             )
 
-        messagebox.showinfo(
-            "Automation Ready",
-            "The console window will now open.\n\n"
-            "Please DO NOT click your mouse or type anything while the script automatically types the commands.\n\n"
-            "The window will automatically close itself when the process is finished.",
-        )
+        ready_evt = threading.Event()
 
-        vbs_path = os.path.join(iso_dir, "auto_keys.vbs")
-        with open(vbs_path, "w") as f:
+        def _prompt_ready():
+            messagebox.showinfo(
+                "Automation Ready",
+                "The console window will now open.\n\n"
+                "Please DO NOT click your mouse or type anything while the script automatically types the commands.\n\n"
+                "The window will automatically close itself when the process is finished.",
+            )
+            ready_evt.set()
+
+        self.after(0, _prompt_ready)
+        ready_evt.wait()
+
+        escaped_name = _escape_vbs_sendkeys(name_no_ext)
+        vbs_path = os.path.join(working_dir, "auto_keys.vbs")
+        with open(vbs_path, "w", encoding="utf-8") as f:
             f.write(f"""
 Set WshShell = WScript.CreateObject("WScript.Shell")
 WScript.Sleep 1000
 WshShell.SendKeys "{action_char}"
 WScript.Sleep 500
-WshShell.SendKeys "{name_no_ext}{{ENTER}}"
+WshShell.SendKeys "{escaped_name}{{ENTER}}"
 WScript.Sleep 1000
 WshShell.SendKeys "{{ENTER}}"
 """)
 
         try:
-            proc = subprocess.Popen([self.rebuilder_path], cwd=iso_dir, creationflags=subprocess.CREATE_NEW_CONSOLE)
-            subprocess.run(["cscript", "//nologo", vbs_path], cwd=iso_dir, creationflags=subprocess.CREATE_NO_WINDOW)
+            proc = subprocess.Popen([self.rebuilder_path], cwd=working_dir, creationflags=subprocess.CREATE_NEW_CONSOLE)
+            subprocess.run(["cscript", "//nologo", vbs_path], cwd=working_dir, creationflags=subprocess.CREATE_NO_WINDOW)
             proc.wait()
         finally:
             if os.path.exists(vbs_path):
                 os.remove(vbs_path)
 
     # ==========================================
-    # PHASE 1: EXTRACT & PATCH SLPS (MD5 Bypass)
+    # PHASE 1A: DUMP ISO (PS2 ISO Rebuilder)
     # ==========================================
-    def run_extract_patch(self):
+    def run_dump_iso(self):
         if not self.verify_rebuilder_exists():
             return
 
-        iso_dir, base_name, name_no_ext, expected_folder = self.get_iso_paths()
-        if not iso_dir:
-            messagebox.showerror("Error", "Please select a valid ISO file from the dropdown.")
+        iso_path = filedialog.askopenfilename(
+            title="Select Shana ISO to Dump",
+            initialdir=self.base_dir,
+            filetypes=[("PS2 ISO Files", "*.iso *.ISO"), ("All Files", "*.*")],
+        )
+        if not iso_path:
             return
 
-        if os.path.exists(expected_folder):
+        iso_path = os.path.abspath(iso_path)
+        iso_dir = os.path.dirname(iso_path)
+        base_name = os.path.basename(iso_path)
+        name_no_ext = os.path.splitext(base_name)[0]
+
+        if " " in name_no_ext:
+            messagebox.showerror(
+                "Invalid ISO Filename",
+                f"The ISO filename '{base_name}' contains spaces.\n\n"
+                "PS2 ISO Rebuilder will crash if it detects spaces. Please rename your ISO (e.g., 'Shana.iso') and try again.",
+            )
+            return
+
+        existing_folder = find_entry_ci(iso_dir, f"@{base_name}")
+        if existing_folder and os.path.isdir(existing_folder):
             overwrite = messagebox.askyesno(
                 "Overwrite Warning",
-                f"The extracted folder '{os.path.basename(expected_folder)}' already exists.\n\n"
+                f"The extracted folder '{os.path.basename(existing_folder)}' already exists.\n\n"
                 "Redumping the ISO will completely OVERWRITE any modified files inside this folder (like your custom scripts, textures, or videos).\n\n"
                 "Are you absolutely sure you want to extract and overwrite?",
             )
@@ -1406,34 +1678,34 @@ WshShell.SendKeys "{{ENTER}}"
             try:
                 self.run_rebuilder_subprocess("e", name_no_ext, iso_dir)
 
-                _, _, _, valid_folder = self.get_iso_paths()
-                if not os.path.exists(valid_folder):
-                    raise Exception(f"Expected extracted directory '{valid_folder}' was not created. Did the rebuilder fail?")
+                valid_folder = find_entry_ci(iso_dir, f"@{base_name}")
+                if not valid_folder or not os.path.isdir(valid_folder):
+                    expected_hint = os.path.join(iso_dir, f"@{base_name}")
+                    raise Exception(f"Expected extracted directory '{expected_hint}' was not created. Did the rebuilder fail?")
 
-                slps_path = os.path.join(valid_folder, "SLPS_255.99")
-                if not os.path.exists(slps_path):
+                slps_path = find_slps_in_folder(valid_folder)
+                if not slps_path:
                     raise Exception(f"Could not find SLPS_255.99 in {valid_folder}")
 
-                self.after(0, lambda: self.lbl_status.config(text="Applying MD5 Bypass Patch to SLPS..."))
-                with open(slps_path, "r+b") as f:
-                    slps_data = f.read()
-                    segs = parse_elf_load_segs(slps_data)
-                    discover_or_load_extra_sector_xrefs(slps_data, segs, cache_dir=self.base_dir)
-                    md5_off = elf_vaddr_to_file(0x0019BCA0, segs)
-                    f.seek(md5_off)
-                    f.write(MD5_BYPASS_BYTES)
-
                 def _on_ok():
-                    self.lbl_status.config(text="Prerequisite Patch Complete!", fg="green")
-                    self.on_iso_selected()
-                    messagebox.showinfo("Success", "ISO Extracted, filelist generated, and MD5 bypassed successfully.")
+                    if os.path.normcase(iso_dir) != os.path.normcase(os.path.abspath(self.base_dir)):
+                        existing_norms = {os.path.normcase(os.path.abspath(p)) for p in self.extra_folders}
+                        if os.path.normcase(valid_folder) not in existing_norms:
+                            self.extra_folders.append(valid_folder)
+                    self.refresh_folder_list(select_path=valid_folder)
+                    self.lbl_status.config(text="ISO Dump Complete! Click 'Patch MD5' next.", fg="green")
+                    messagebox.showinfo(
+                        "Dump Complete",
+                        f"ISO extracted and FILELIST generated successfully:\n{valid_folder}\n\n"
+                        "Click 'Patch MD5' next to bypass the filelist MD5 check in SLPS_255.99.",
+                    )
 
                 self.after(0, _on_ok)
             except Exception as e:
                 err_s = str(e)
                 self.after(0, lambda: (
                     self.lbl_status.config(text="An error occurred.", fg="red"),
-                    messagebox.showerror("Process Error", err_s),
+                    messagebox.showerror("Dump Error", err_s),
                 ))
             finally:
                 self.after(0, lambda: self._set_action_buttons_state(tk.NORMAL))
@@ -1441,17 +1713,57 @@ WshShell.SendKeys "{{ENTER}}"
         threading.Thread(target=thread_task, daemon=True).start()
 
     # ==========================================
+    # PHASE 1B: PATCH MD5 (Folder-Direct, No ISO Needed)
+    # ==========================================
+    def run_patch_md5(self):
+        extracted_folder = self.get_selected_folder_path()
+        if not extracted_folder:
+            messagebox.showerror(
+                "No Game Folder Selected",
+                "No valid game folder with SLPS_255.99 is currently selected.\n\n"
+                "Place an extracted game folder in this directory and click 'Refresh', "
+                "click 'Browse...' to pick a folder, or run 'Dump ISO...' first.",
+            )
+            return
+
+        slps_path = find_slps_in_folder(extracted_folder)
+        if not slps_path:
+            messagebox.showerror("Error", "Could not find SLPS_255.99 inside the selected folder.")
+            return
+
+        try:
+            self.lbl_status.config(text="Applying MD5 Bypass Patch to SLPS...", fg="blue")
+            already_patched = apply_md5_bypass_patch(slps_path, cache_dir=self.base_dir)
+            self.custom_inspect_slps_path = None
+            self.lbl_status.config(text="MD5 Bypass Patch Complete!", fg="green")
+            self.refresh_slps_info_view()
+
+            note = (
+                "MD5 filelist bypass was already active on SLPS_255.99 and has been re-verified."
+                if already_patched
+                else "MD5 filelist check bypassed successfully in SLPS_255.99!"
+            )
+            messagebox.showinfo("Success", f"{note}\n\nTarget:\n{slps_path}")
+        except Exception as e:
+            self.lbl_status.config(text="An error occurred.", fg="red")
+            messagebox.showerror("MD5 Patch Error", str(e))
+
+    # ==========================================
     # PHASE 2: SCRIPT SIZE ALLOCATOR PATCH
     # ==========================================
     def run_patch_allocator(self):
-        iso_dir, base_name, name_no_ext, extracted_folder = self.get_iso_paths()
-        if not iso_dir or not os.path.exists(extracted_folder):
-            messagebox.showerror("Error", "Extracted ISO directory not found.\nPlease run the Prerequisite extract step first.")
+        extracted_folder = self.get_selected_folder_path()
+        if not extracted_folder:
+            messagebox.showerror(
+                "No Game Folder Selected",
+                "No valid game folder with SLPS_255.99 is currently selected.\n"
+                "Select a game folder from the dropdown (or click 'Browse...') first.",
+            )
             return
 
-        slps_path = os.path.join(extracted_folder, "SLPS_255.99")
-        if not os.path.exists(slps_path):
-            messagebox.showerror("Error", "Could not find SLPS_255.99 inside the extracted directory.")
+        slps_path = find_slps_in_folder(extracted_folder)
+        if not slps_path:
+            messagebox.showerror("Error", "Could not find SLPS_255.99 inside the selected folder.")
             return
 
         try:
@@ -1472,11 +1784,14 @@ WshShell.SendKeys "{{ENTER}}"
                 segs = parse_elf_load_segs(slps_data)
                 hi_off = elf_vaddr_to_file(0x001AC294, segs)
                 lo_off = elf_vaddr_to_file(0x001AC29C, segs)
+                if hi_off is None or lo_off is None:
+                    raise ValueError("Could not resolve script allocator instructions in SLPS_255.99.")
                 f.seek(hi_off)
                 f.write(upper_bytes)
                 f.seek(lo_off)
                 f.write(lower_bytes)
 
+            self.custom_inspect_slps_path = None
             self.lbl_status.config(text=f"Allocator patched to {kb_val} KB!", fg="green")
             self.refresh_slps_info_view()
             messagebox.showinfo("Success", f"Script memory allocator successfully expanded to {kb_val} KB.")
@@ -1502,24 +1817,47 @@ WshShell.SendKeys "{{ENTER}}"
         self._run_slps_and_optional_rebuild(rebuild_iso=True)
 
     def _run_slps_and_optional_rebuild(self, rebuild_iso=True):
-        if rebuild_iso and not self.verify_rebuilder_exists():
+        extracted_folder = self.get_selected_folder_path()
+        if not extracted_folder:
+            messagebox.showerror(
+                "No Game Folder Selected",
+                "No valid game folder with SLPS_255.99 is currently selected.\n"
+                "Select a game folder from the dropdown (or click 'Browse...') first.",
+            )
             return
 
-        iso_dir, base_name, name_no_ext, extracted_folder = self.get_iso_paths()
-        if not iso_dir or not os.path.exists(extracted_folder):
-            messagebox.showerror("Error", "Extracted ISO directory not found.\nPlease run the prerequisite patch first.")
-            return
+        rebuilder_dir = None
+        name_no_ext = None
+        if rebuild_iso:
+            try:
+                rebuilder_dir, name_no_ext, has_filelist = resolve_rebuilder_target_from_folder(extracted_folder)
+            except ValueError as e:
+                messagebox.showerror("Cannot Rebuild Folder", str(e))
+                return
 
-        slps_path = os.path.join(extracted_folder, "SLPS_255.99")
-        if not os.path.exists(slps_path):
-            messagebox.showerror("Error", "Could not find SLPS_255.99 inside the extracted directory.")
+            if not self.verify_rebuilder_exists():
+                return
+
+            if not has_filelist:
+                proceed = messagebox.askyesno(
+                    "FILELIST Not Found",
+                    f"Could not detect a PS2 ISO Rebuilder FILELIST file in:\n{rebuilder_dir}\n\n"
+                    "PS2 ISO Rebuilder normally needs the FILELIST file generated during 'Dump ISO...'.\n\n"
+                    "Do you want to attempt rebuilding anyway?",
+                )
+                if not proceed:
+                    return
+
+        slps_path = find_slps_in_folder(extracted_folder)
+        if not slps_path:
+            messagebox.showerror("Error", "Could not find SLPS_255.99 inside the selected folder.")
             return
 
         afs_targets = []
         missing_files = []
         for filename, slps_offset, expected_count, ptr_xref, ptr_delta in self.SLPS_SECTOR_TABLES:
-            afs_path = os.path.join(extracted_folder, "DATA", filename)
-            if not os.path.exists(afs_path):
+            afs_path = find_data_afs_path(extracted_folder, filename)
+            if not os.path.isfile(afs_path):
                 missing_files.append(filename)
             else:
                 afs_targets.append((filename, afs_path, slps_offset, expected_count, ptr_xref, ptr_delta))
@@ -1531,14 +1869,23 @@ WshShell.SendKeys "{{ENTER}}"
             )
             return
 
-        # Check live .text code pointer for SC.AFS FIRST before prompting!
+        # Check live .text code pointer for SC.AFS & MD5 status FIRST before starting worker thread
         expand_sc_chapters = False
-        sc_path = os.path.join(extracted_folder, "DATA", "SC.AFS")
+        auto_patch_md5 = False
+        sc_path = find_data_afs_path(extracted_folder, "SC.AFS")
         try:
             with open(slps_path, "rb") as sf:
                 cur_slps = sf.read()
             cur_segs = parse_elf_load_segs(cur_slps)
             sc_code_state = resolve_live_sc_code_state(cur_slps, cur_segs)
+
+            if not is_md5_bypass_active(cur_slps):
+                auto_patch_md5 = messagebox.askyesno(
+                    "MD5 Check Still Active",
+                    "The retail MD5 filelist check (0x0019BCA0) in SLPS_255.99 has not been patched yet.\n"
+                    "Modified game files will fail to boot unless MD5 verification is bypassed.\n\n"
+                    "Would you like to apply the MD5 bypass patch right now as well?",
+                )
 
             with open(sc_path, "rb") as f:
                 if f.read(4) == b"AFS\x00":
@@ -1565,6 +1912,10 @@ WshShell.SendKeys "{{ENTER}}"
 
         def thread_task():
             try:
+                if auto_patch_md5:
+                    self.after(0, lambda: self.lbl_status.config(text="Applying MD5 Bypass Patch to SLPS..."))
+                    apply_md5_bypass_patch(slps_path, cache_dir=self.base_dir)
+
                 ext_chap_info = None
                 reloc_updates = []
                 for filename, afs_path, slps_offset, expected_count, ptr_xref, ptr_delta in afs_targets:
@@ -1579,20 +1930,22 @@ WshShell.SendKeys "{{ENTER}}"
                         reloc_updates.append(f"• {filename} updated at relocated code target 0x{res[2]:08X} ({res[1]} entries)")
 
                 extra_msg = ""
+                if auto_patch_md5:
+                    extra_msg += "\n\n• MD5 filelist check (0x0019BCA0) bypassed."
                 if ext_chap_info is not None:
                     mode, ch_cnt, tgt_va = ext_chap_info
                     if mode == "shch":
-                        extra_msg = (
+                        extra_msg += (
                             f"\n\nExtended Chapter Engine active ({ch_cnt} chapters via SHCH @ 0x{tgt_va:08X}):\n"
                             f"• SC.AFS code pointer (0x001A777C/88) -> 0x{tgt_va + 0x280:08X}\n"
                             f"• Custom Opcode -32 (Jump to Chapter: 1..{ch_cnt}, 0=End) enabled."
                         )
                     elif mode == "custom_ptr":
-                        extra_msg = (
+                        extra_msg += (
                             f"\n\nUpdated relocated SC.AFS table directly via code pointer (0x001A777C/88 -> 0x{tgt_va:08X}, {ch_cnt} chapters)."
                         )
                     elif mode == "skipped":
-                        extra_msg = (
+                        extra_msg += (
                             f"\n\nStock 8-chapter mode kept: patched the first 8 SC.AFS entries and "
                             f"skipped the extra {ch_cnt - 8} file(s)."
                         )
@@ -1601,7 +1954,7 @@ WshShell.SendKeys "{{ENTER}}"
 
                 if rebuild_iso:
                     self.after(0, lambda: self.lbl_status.config(text="Compiling New ISO... (Please wait)"))
-                    self.run_rebuilder_subprocess("r", name_no_ext, iso_dir)
+                    self.run_rebuilder_subprocess("r", name_no_ext, rebuilder_dir)
 
                     def _done_rebuild():
                         self.lbl_status.config(text="ISO Rebuild Complete!", fg="green")
@@ -1610,7 +1963,7 @@ WshShell.SendKeys "{{ENTER}}"
                         messagebox.showinfo(
                             "Success",
                             f"SLPS sector tables (SC, PT, BK, BU, SP) patched and ISO rebuilt successfully.{extra_msg}\n\n"
-                            f"Your new ISO is located at: {iso_dir}",
+                            f"Your rebuilt ISO is located in: {rebuilder_dir}",
                         )
                     self.after(0, _done_rebuild)
                 else:
@@ -1620,7 +1973,8 @@ WshShell.SendKeys "{{ENTER}}"
                         self.refresh_slps_info_view()
                         messagebox.showinfo(
                             "SLPS Updated",
-                            f"SLPS_255.99 sector tables (SC, PT, BK, BU, SP) updated without rebuilding the ISO.{extra_msg}\n\n"
+                            f"SLPS_255.99 sector tables (SC, PT, BK, BU, SP) updated without rebuilding an ISO.{extra_msg}\n\n"
+                            f"Target: {slps_path}\n"
                             f"Check the '2. SLPS Info' tab to review all live code pointers!",
                         )
                     self.after(0, _done_slps)
