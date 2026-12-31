@@ -5,6 +5,7 @@ import shutil
 import json
 import re
 import os
+from datetime import datetime
 
 # ==========================================
 # MASTER COMMAND DEFINITION SYSTEM (SC.AFS)
@@ -512,6 +513,296 @@ def detect_album_table(data, elf_info, ext_seg=None):
 
 
 # ==========================================
+# CRI AFS ARCHIVE HELPER (REUSABLE)
+# ==========================================
+def align_2048(val):
+    return (val + 0x7FF) & ~0x7FF
+
+
+def format_file_size(num_bytes):
+    if num_bytes < 1024:
+        return f"{num_bytes} B"
+    if num_bytes < 1024 * 1024:
+        return f"{num_bytes / 1024:.1f} KB"
+    return f"{num_bytes / (1024 * 1024):.2f} MB"
+
+
+class AFSArchive:
+    """
+    Lightweight CRI AFS archive reader/writer with 2048-byte sector alignment,
+    optional Shift-JIS filename directory preservation, one-time .bak backup,
+    and atomic .tmp replacement.
+    """
+    def __init__(self, afs_path=None):
+        self.path = None
+        self.entries = []  # list of dicts: {"name", "offset", "size", "dir_meta"}
+        self.has_dir = False
+        self.dir_ptr_mode = "none"
+        if afs_path:
+            self.load(afs_path)
+
+    def load(self, afs_path):
+        file_size = os.path.getsize(afs_path)
+        has_dir = False
+        dir_ptr_mode = "none"
+        entries = []
+
+        with open(afs_path, "rb") as f:
+            if f.read(4) != b"AFS\x00":
+                raise ValueError("Selected file is not a valid AFS archive (missing 'AFS\\0' magic).")
+            file_count, = struct.unpack("<I", f.read(4))
+            raw_toc = [struct.unpack("<II", f.read(8)) for _ in range(file_count)]
+
+            dir_off, dir_sz = 0, 0
+            after_pos = 8 + file_count * 8
+            if after_pos + 8 <= file_size:
+                f.seek(after_pos)
+                cand_off, cand_sz = struct.unpack("<II", f.read(8))
+                if cand_off > 0 and cand_sz >= file_count * 48 and cand_off + cand_sz <= file_size:
+                    dir_off, dir_sz = cand_off, cand_sz
+                    has_dir = True
+                    dir_ptr_mode = "after_entries"
+
+            if not has_dir:
+                first_off = min((off for off, sz in raw_toc if off > 0), default=0)
+                if first_off >= after_pos + 8:
+                    f.seek(first_off - 8)
+                    cand_off, cand_sz = struct.unpack("<II", f.read(8))
+                    if cand_off > 0 and cand_sz >= file_count * 48 and cand_off + cand_sz <= file_size:
+                        dir_off, dir_sz = cand_off, cand_sz
+                        has_dir = True
+                        dir_ptr_mode = "end_of_header"
+
+            dir_names = []
+            dir_metas = []
+            if has_dir:
+                f.seek(dir_off)
+                dir_blob = f.read(file_count * 48)
+                for i in range(file_count):
+                    rec = dir_blob[i * 48 : (i + 1) * 48]
+                    raw_name = rec[:32].split(b"\x00", 1)[0]
+                    try:
+                        name = raw_name.decode("shift_jis")
+                    except Exception:
+                        name = raw_name.decode("ascii", errors="replace")
+                    dir_names.append(name or f"file_{i:04d}.obj")
+                    dir_metas.append(rec[32:48])
+            else:
+                dir_names = [f"file_{i:04d}.obj" for i in range(file_count)]
+                dir_metas = [b"\x00" * 16 for _ in range(file_count)]
+
+            for i, (off, sz) in enumerate(raw_toc):
+                entries.append({
+                    "name": dir_names[i],
+                    "offset": off,
+                    "size": sz,
+                    "dir_meta": dir_metas[i],
+                })
+
+        self.path = afs_path
+        self.entries = entries
+        self.has_dir = has_dir
+        self.dir_ptr_mode = dir_ptr_mode
+
+    def read_entry(self, idx):
+        if not self.path or not (0 <= idx < len(self.entries)):
+            raise IndexError(f"AFS entry index {idx} out of range.")
+        ent = self.entries[idx]
+        if ent["size"] == 0:
+            return b""
+        with open(self.path, "rb") as f:
+            f.seek(ent["offset"])
+            data = f.read(ent["size"])
+        if len(data) != ent["size"]:
+            raise IOError(f"Unexpected EOF reading AFS entry #{idx} ({ent['name']}).")
+        return data
+
+    def suggest_next_filename(self, default_ext=".obj"):
+        """Generates a sensible next filename for an appended AFS entry based on existing names."""
+        existing_lower = {ent["name"].lower() for ent in self.entries}
+        next_idx = len(self.entries)
+
+        if self.entries:
+            last_name = self.entries[-1]["name"]
+            stem, ext = os.path.splitext(last_name)
+            ext = ext or default_ext
+            m = re.search(r"(\d+)(?!.*\d)", stem)
+            if m:
+                prefix = stem[: m.start()]
+                num_str = m.group(1)
+                suffix = stem[m.end() :]
+                num = int(num_str) + 1
+                width = len(num_str)
+                for _ in range(1000):
+                    cand = f"{prefix}{num:0{width}d}{suffix}{ext}"
+                    if cand.lower() not in existing_lower and len(cand.encode("shift_jis", errors="replace")) <= 31:
+                        return cand
+                    num += 1
+            else:
+                num = next_idx + 1
+                for _ in range(1000):
+                    cand = f"{stem}_{num:02d}{ext}"
+                    if cand.lower() not in existing_lower and len(cand.encode("shift_jis", errors="replace")) <= 31:
+                        return cand
+                    num += 1
+
+        num = next_idx + 1
+        while True:
+            cand = f"sc_{num:02d}{default_ext}"
+            if cand.lower() not in existing_lower:
+                return cand
+            num += 1
+
+    def _build_dir_meta(self, size):
+        now = datetime.now()
+        return struct.pack(
+            "<HHHHHHI",
+            now.year,
+            now.month,
+            now.day,
+            now.hour,
+            now.minute,
+            now.second,
+            size,
+        )
+
+    def _write_archive(self, target_entries, payload_overrides, make_backup=True):
+        if not self.path or not os.path.exists(self.path):
+            raise ValueError("No AFS archive is currently loaded.")
+
+        if make_backup:
+            bak_path = self.path + ".bak"
+            if not os.path.exists(bak_path):
+                shutil.copy2(self.path, bak_path)
+
+        tmp_path = self.path + ".tmp"
+        file_count = len(target_entries)
+        header_raw_size = 8 + (file_count + 1) * 8
+        header_size = align_2048(header_raw_size)
+
+        toc_offsets = []
+        cur_pos = header_size
+
+        try:
+            with open(self.path, "rb") as src, open(tmp_path, "wb") as dst:
+                dst.write(b"\x00" * header_size)
+
+                for i, ent in enumerate(target_entries):
+                    if i in payload_overrides:
+                        payload = bytes(payload_overrides[i])
+                        written = len(payload)
+                        if written == 0:
+                            toc_offsets.append((0, 0))
+                        else:
+                            entry_off = cur_pos
+                            dst.write(payload)
+                            pad = align_2048(written) - written
+                            if pad > 0:
+                                dst.write(b"\x00" * pad)
+                            toc_offsets.append((entry_off, written))
+                            cur_pos = entry_off + written + pad
+                    else:
+                        if ent["size"] == 0:
+                            toc_offsets.append((0, 0))
+                        else:
+                            entry_off = cur_pos
+                            src.seek(ent["offset"])
+                            rem = ent["size"]
+                            written = 0
+                            while rem > 0:
+                                buf = src.read(min(1024 * 1024, rem))
+                                if not buf:
+                                    raise IOError(f"Unexpected EOF reading AFS entry #{i} ({ent['name']}).")
+                                dst.write(buf)
+                                written += len(buf)
+                                rem -= len(buf)
+                            pad = align_2048(written) - written
+                            if pad > 0:
+                                dst.write(b"\x00" * pad)
+                            toc_offsets.append((entry_off, written))
+                            cur_pos = entry_off + written + pad
+
+                dir_off, dir_sz = 0, 0
+                if self.has_dir:
+                    dir_off = cur_pos
+                    dir_buf = bytearray()
+                    for i, ent in enumerate(target_entries):
+                        enc_name = ent["name"].encode("shift_jis", errors="replace")[:31]
+                        name_field = enc_name.ljust(32, b"\x00")
+                        meta = bytearray(ent["dir_meta"] if len(ent["dir_meta"]) == 16 else b"\x00" * 16)
+                        struct.pack_into("<I", meta, 12, toc_offsets[i][1])
+                        dir_buf.extend(name_field)
+                        dir_buf.extend(meta)
+                    dir_sz = len(dir_buf)
+                    dst.write(dir_buf)
+                    pad = align_2048(dir_sz) - dir_sz
+                    if pad > 0:
+                        dst.write(b"\x00" * pad)
+
+                header = bytearray(header_size)
+                struct.pack_into("<4sI", header, 0, b"AFS\x00", file_count)
+                for i, (off, sz) in enumerate(toc_offsets):
+                    struct.pack_into("<II", header, 8 + i * 8, off, sz)
+
+                if self.has_dir:
+                    ptr_pos = (
+                        header_size - 8
+                        if self.dir_ptr_mode == "end_of_header"
+                        else 8 + file_count * 8
+                    )
+                    struct.pack_into("<II", header, ptr_pos, dir_off, dir_sz)
+
+                dst.seek(0)
+                dst.write(header)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+        os.replace(tmp_path, self.path)
+        updated_entries = []
+        for i, ent in enumerate(target_entries):
+            off, sz = toc_offsets[i]
+            meta = bytearray(ent["dir_meta"] if len(ent["dir_meta"]) == 16 else b"\x00" * 16)
+            struct.pack_into("<I", meta, 12, sz)
+            updated_entries.append({
+                "name": ent["name"],
+                "offset": off,
+                "size": sz,
+                "dir_meta": bytes(meta),
+            })
+        self.entries = updated_entries
+
+    def replace_entry_and_save(self, target_idx, new_bytes, make_backup=True):
+        if not (0 <= target_idx < len(self.entries)):
+            raise IndexError(f"AFS entry index {target_idx} out of range.")
+        target_entries = [dict(e) for e in self.entries]
+        self._write_archive(target_entries, {target_idx: new_bytes}, make_backup=make_backup)
+
+    def append_entry_and_save(self, new_name, new_bytes, make_backup=True):
+        clean_name = (new_name or "").strip()
+        if not clean_name:
+            clean_name = self.suggest_next_filename(".obj")
+        if len(clean_name.encode("shift_jis", errors="replace")) > 31:
+            raise ValueError("AFS filename must be 31 bytes or fewer (Shift-JIS).")
+
+        payload = bytes(new_bytes)
+        new_idx = len(self.entries)
+        target_entries = [dict(e) for e in self.entries]
+        target_entries.append({
+            "name": clean_name,
+            "offset": 0,
+            "size": len(payload),
+            "dir_meta": self._build_dir_meta(len(payload)),
+        })
+        self._write_archive(target_entries, {new_idx: payload}, make_backup=make_backup)
+        return new_idx
+
+
+# ==========================================
 # SC.AFS SCRIPT COMPILER
 # ==========================================
 class VridgeCompiler:
@@ -520,10 +811,11 @@ class VridgeCompiler:
         self.original_header = original_header
         self.opcodes = []
 
-    def compile_script(self, node_list, output_file="custom_scene.obj", voice_base=None):
+    def compile_bytes(self, node_list, voice_base=None):
         if not self.original_header:
-            raise Exception("No original header found! Please Import a valid .OBJ first.")
+            raise Exception("No original header found! Please Import a valid .OBJ or .AFS first.")
 
+        self.opcodes = []
         binary = bytearray(self.original_header)
 
         if voice_base == "DISABLED":
@@ -675,8 +967,13 @@ class VridgeCompiler:
         for op in self.opcodes:
             binary.extend(struct.pack("<h", op))
 
+        return bytes(binary)
+
+    def compile_script(self, node_list, output_file="custom_scene.obj", voice_base=None):
+        binary = self.compile_bytes(node_list, voice_base=voice_base)
         with open(output_file, "wb") as f:
             f.write(binary)
+        return binary
 
 
 # ==========================================
@@ -690,16 +987,34 @@ class SCScriptTab(tk.Frame):
         self.original_header = None
         self.find_win = None
         self.last_find_query = ""
+        self.afs_archive = None
+        self.afs_entry_idx = None
+        self.is_custom_script = False
+        self.current_source_name = None
+        self.dirty = False
+        self._loading_script = False
 
         top_frame = tk.Frame(self)
         top_frame.pack(pady=5)
         tk.Button(top_frame, text="Load Base Template", command=self.load_template, bg="lightgreen").pack(side=tk.LEFT, padx=5)
         tk.Button(top_frame, text="Import .OBJ", command=self.import_obj, bg="lightyellow").pack(side=tk.LEFT, padx=5)
+        tk.Button(top_frame, text="Import .AFS", command=self.import_afs, bg="lightsteelblue").pack(side=tk.LEFT, padx=5)
+
+        # Collapsible AFS file selector bar (shown only when an .AFS archive is loaded)
+        self.afs_frame = tk.Frame(self, relief=tk.GROOVE, borderwidth=1, padx=8, pady=4, bg="#eef4fb")
+        self.lbl_afs_name = tk.Label(self.afs_frame, text="", font=("Segoe UI", 9, "bold"), fg="navy", bg="#eef4fb")
+        self.lbl_afs_name.pack(side=tk.LEFT, padx=(0, 10))
+        tk.Label(self.afs_frame, text="Script File:", bg="#eef4fb").pack(side=tk.LEFT, padx=(0, 4))
+        self.cbo_afs_files = ttk.Combobox(self.afs_frame, state="readonly", width=40)
+        self.cbo_afs_files.pack(side=tk.LEFT, padx=(0, 8))
+        self.cbo_afs_files.bind("<<ComboboxSelected>>", self._on_afs_file_selected)
+        tk.Button(self.afs_frame, text="Close AFS", command=self.close_afs, bg="#f5dcdc").pack(side=tk.LEFT)
 
         self.base_dir = os.path.dirname(os.path.abspath(__file__))
         self.voice_presets = list(DEFAULT_VOICE_PRESETS)
 
-        voice_frame = tk.Frame(self)
+        self.voice_frame = tk.Frame(self)
+        voice_frame = self.voice_frame
         voice_frame.pack(pady=(2, 4))
         tk.Label(voice_frame, text="Voice Section:").pack(side=tk.LEFT, padx=(0, 4))
         self.cbo_voice = ttk.Combobox(voice_frame, state="readonly", width=30)
@@ -714,6 +1029,7 @@ class SCScriptTab(tk.Frame):
         self.ent_voice_offset = tk.Entry(voice_frame, width=6, justify="center")
         self.ent_voice_offset.insert(0, "0")
         self.ent_voice_offset.pack(side=tk.LEFT, padx=2)
+        self.ent_voice_offset.bind("<KeyRelease>", lambda e: self._mark_dirty())
 
         tk.Button(voice_frame, text="Scan SC.AFS...", command=self.scan_sc_afs_voices, bg="lavender").pack(side=tk.LEFT, padx=6)
         self.lbl_voice_loaded = tk.Label(voice_frame, text="Imported: None", fg="gray40")
@@ -810,10 +1126,16 @@ class SCScriptTab(tk.Frame):
         self.cbo_voice.current(0)  # Defaults to Base 279
         self._on_voice_preset_selected()
 
+    def _mark_dirty(self):
+        if not self._loading_script and self.nodes:
+            self.dirty = True
+
     def _on_voice_preset_selected(self, event=None):
         idx = self.cbo_voice.current()
         if idx < 0 or idx >= len(self.voice_presets):
             return
+        if event is not None:
+            self._mark_dirty()
         _, val = self.voice_presets[idx]
         self.ent_voice_base.config(state=tk.NORMAL)
         if val is None:
@@ -835,6 +1157,7 @@ class SCScriptTab(tk.Frame):
         if txt not in ("Keep", "OFF"):
             # Automatically switch dropdown to "Custom Base ID" when user types a number
             self.cbo_voice.current(len(self.voice_presets) - 1)
+        self._mark_dirty()
 
     def _get_selected_voice_base(self):
         idx = self.cbo_voice.current()
@@ -1112,6 +1435,7 @@ class SCScriptTab(tk.Frame):
             return
         idx = selection[0]
         self.nodes[idx], self.nodes[idx - 1] = self.nodes[idx - 1], self.nodes[idx]
+        self._mark_dirty()
         self.refresh_listbox(idx - 1)
 
     def move_down(self):
@@ -1120,6 +1444,7 @@ class SCScriptTab(tk.Frame):
             return
         idx = selection[0]
         self.nodes[idx], self.nodes[idx + 1] = self.nodes[idx + 1], self.nodes[idx]
+        self._mark_dirty()
         self.refresh_listbox(idx + 1)
 
     def delete_node(self):
@@ -1128,6 +1453,7 @@ class SCScriptTab(tk.Frame):
             return
         idx = selection[0]
         del self.nodes[idx]
+        self._mark_dirty()
         next_idx = min(idx, len(self.nodes) - 1)
         self.refresh_listbox(next_idx if self.nodes else None)
 
@@ -1191,6 +1517,7 @@ class SCScriptTab(tk.Frame):
         if "codes" in new_node:
             new_node["codes"] = list(new_node["codes"])
         self.nodes.insert(idx + 1, new_node)
+        self._mark_dirty()
         self.refresh_listbox(idx + 1)
 
     def edit_node(self, event):
@@ -1218,6 +1545,7 @@ class SCScriptTab(tk.Frame):
                     new_idx = int(entry.get())
                     self.nodes[idx]["ptr_index"] = new_idx
                     self.nodes[idx]["display"] = f"=== [SCENE JUMP ANCHOR {new_idx}] ==="
+                    self._mark_dirty()
                     self.refresh_listbox(idx)
                     edit_win.destroy()
                 except ValueError:
@@ -1253,6 +1581,7 @@ class SCScriptTab(tk.Frame):
                     self.nodes[idx]["mc_id_val"] = id_val
                     hex_str = format(id_val, "02X")
                     self.nodes[idx]["display"] = f"=== [MC ANCHOR - Menu {b_idx}, Opt {o_idx} | ID: 0x{hex_str}] ==="
+                    self._mark_dirty()
                     self.refresh_listbox(idx)
                     edit_win.destroy()
                 except ValueError:
@@ -1285,6 +1614,7 @@ class SCScriptTab(tk.Frame):
                         new_codes.append(val)
                     self.nodes[idx]["codes"] = new_codes
                     self.nodes[idx]["display"] = self._format_custom_display(new_codes)
+                    self._mark_dirty()
                     self.refresh_listbox(idx)
                     edit_win.destroy()
                 except ValueError:
@@ -1347,6 +1677,7 @@ class SCScriptTab(tk.Frame):
                         self.nodes[idx]["text"] = updated_text
                         self.nodes[idx]["display"] = f"[TEXT] {updated_text}"
 
+                    self._mark_dirty()
                     self.refresh_listbox(idx)
                     edit_win.destroy()
                 except ValueError:
@@ -1437,9 +1768,11 @@ class SCScriptTab(tk.Frame):
                 if selection:
                     idx = selection[0] + 1
                     self.nodes.insert(idx, new_node)
+                    self._mark_dirty()
                     self.refresh_listbox(idx)
                 else:
                     self.nodes.append(new_node)
+                    self._mark_dirty()
                     self.refresh_listbox(len(self.nodes) - 1)
 
                 cmd_win.destroy()
@@ -1589,7 +1922,136 @@ class SCScriptTab(tk.Frame):
         self.find_combo.bind("<<ComboboxSelected>>", update_preview)
         self.find_combo.bind("<KeyRelease>", update_preview)
 
+    def _confirm_discard_changes(self, action_desc="switch files"):
+        if not self.dirty:
+            return True
+        src = self.current_source_name or "the current script"
+        return messagebox.askyesno(
+            "Unsaved Changes",
+            f"You have unsaved changes to {src}.\n\nDo you want to {action_desc} and discard those changes?",
+            parent=self.root,
+        )
+
+    def _format_afs_dropdown_items(self):
+        if not self.afs_archive:
+            return []
+        return [
+            f"[{i:02d}] {ent['name']} ({format_file_size(ent['size'])})"
+            for i, ent in enumerate(self.afs_archive.entries)
+        ]
+
+    def _refresh_afs_dropdown(self, select_idx=None):
+        if not self.afs_archive:
+            self.cbo_afs_files["values"] = []
+            self.cbo_afs_files.set("")
+            return
+        afs_name = os.path.basename(self.afs_archive.path)
+        count = len(self.afs_archive.entries)
+        self.lbl_afs_name.config(text=f"AFS: {afs_name} ({count} file{'s' if count != 1 else ''})")
+        items = self._format_afs_dropdown_items()
+        self.cbo_afs_files["values"] = items
+        if select_idx is not None and 0 <= select_idx < len(items):
+            self.cbo_afs_files.current(select_idx)
+
+    def _clear_afs_state(self):
+        self.afs_archive = None
+        self.afs_entry_idx = None
+        self.is_custom_script = False
+        self.cbo_afs_files["values"] = []
+        self.cbo_afs_files.set("")
+        self.afs_frame.pack_forget()
+
+    def close_afs(self):
+        if not self.afs_archive:
+            return
+        if not self._confirm_discard_changes("close the AFS archive"):
+            return
+        self._clear_afs_state()
+        self.dirty = False
+
+    def _load_obj_bytes(self, data, source_label):
+        scene_base = 0x2880
+        if len(data) <= scene_base + 4:
+            raise ValueError(
+                f"'{source_label}' is too small ({len(data):,} bytes) to be a valid SC.AFS script .OBJ."
+            )
+
+        inline_size = struct.unpack_from("<I", data, scene_base)[0]
+        bytecode_start = scene_base + inline_size
+        if inline_size < 4 or bytecode_start > len(data):
+            raise ValueError(
+                f"'{source_label}' does not have a valid SC.AFS script header "
+                f"(inline table size: 0x{inline_size:X})."
+            )
+
+        self._loading_script = True
+        try:
+            self.original_header = bytearray(data[:bytecode_start])
+
+            if data[0x00:0x10] == VOICE_DISABLED_SENTINEL:
+                self.lbl_voice_loaded.config(text="Imported: Disabled", fg="firebrick")
+            else:
+                imp_base = struct.unpack_from("<H", data, 0)[0]
+                self.lbl_voice_loaded.config(text=f"Imported: Base {imp_base} (0x{imp_base:04X})", fg="darkblue")
+            self.cbo_voice.current(0)
+            self._on_voice_preset_selected()
+            self.ent_voice_offset.delete(0, tk.END)
+            self.ent_voice_offset.insert(0, "0")
+
+            self.jump_targets = {}
+            self.mc_targets = {}
+
+            mc_offset_rel = struct.unpack_from("<I", data, 0x88)[0]
+            mc_offset_ptr = 0x80 + mc_offset_rel
+            mc_block_count = struct.unpack_from("<I", data, 0x8C)[0]
+
+            if mc_offset_ptr > 0x90 and mc_block_count > 0:
+                current_mc = mc_offset_ptr
+                for m in range(mc_block_count):
+                    if current_mc + 4 > scene_base:
+                        break
+
+                    mc_id_val = struct.unpack_from("<I", data, current_mc)[0]
+
+                    for opt in range(7):
+                        opt_pos = current_mc + 4 + (opt * 4)
+                        if opt_pos + 4 <= scene_base:
+                            v_rel = struct.unpack_from("<I", data, opt_pos)[0]
+                            if v_rel > 0:
+                                idx_in_shorts = (scene_base + v_rel - bytecode_start) // 2
+                                if idx_in_shorts not in self.mc_targets:
+                                    self.mc_targets[idx_in_shorts] = []
+                                self.mc_targets[idx_in_shorts].append((m, opt, mc_id_val))
+                    current_mc += 32
+
+            pointer_count = (inline_size - 4) // 4
+            for ptr_idx in range(pointer_count):
+                ptr_pos = scene_base + 4 + (ptr_idx * 4)
+                ptr_val = struct.unpack_from("<i", data, ptr_pos)[0]
+                if ptr_val > 0:
+                    idx_in_shorts = (scene_base + ptr_val - bytecode_start) // 2
+                    if idx_in_shorts not in self.jump_targets:
+                        self.jump_targets[idx_in_shorts] = []
+                    self.jump_targets[idx_in_shorts].append(ptr_idx)
+
+            shorts = []
+            for i in range(bytecode_start, len(data), 2):
+                if i + 2 <= len(data):
+                    shorts.append(struct.unpack_from("<h", data, i)[0])
+
+            self.nodes.clear()
+            self.listbox.delete(0, tk.END)
+            self._decode_shorts_to_nodes(shorts)
+            self.current_source_name = source_label
+            self.is_custom_script = False
+            self.dirty = False
+            print(f"Imported from {source_label} with custom kanji mapped.")
+        finally:
+            self._loading_script = False
+
     def load_template(self):
+        if self.nodes and not self._confirm_discard_changes("load the base template"):
+            return
         self.nodes.clear()
         self.listbox.delete(0, tk.END)
         template_shorts = [
@@ -1598,76 +2060,103 @@ class SCScriptTab(tk.Frame):
             -7, 8, -12, 120, -8, 8, -15, -8, 8, -153, -1,
         ]
         self._decode_shorts_to_nodes(template_shorts)
+        self.is_custom_script = True
+        self.current_source_name = "Base Template (New Custom Script)"
+        self.dirty = True
 
     def import_obj(self):
-        filepath = filedialog.askopenfilename(filetypes=[("PS2 Object Files", "*.obj")], parent=self.root)
+        if not self._confirm_discard_changes("import a standalone .OBJ"):
+            return
+        filepath = filedialog.askopenfilename(
+            filetypes=[("PS2 Object Files", "*.obj"), ("All Files", "*.*")],
+            parent=self.root,
+        )
         if not filepath:
             return
 
-        with open(filepath, "rb") as f:
-            data = f.read()
+        try:
+            with open(filepath, "rb") as f:
+                data = f.read()
+            self._load_obj_bytes(data, os.path.basename(filepath))
+            # Detach AFS mode when a standalone .OBJ is loaded so Compile won't overwrite an AFS slot
+            if self.afs_archive is not None:
+                self._clear_afs_state()
+        except Exception as e:
+            messagebox.showerror("Import Error", str(e), parent=self.root)
 
-        scene_base = 0x2880
-        if len(data) <= scene_base:
+    def import_afs(self):
+        if not self._confirm_discard_changes("import an .AFS archive"):
+            return
+        afs_path = filedialog.askopenfilename(
+            title="Select AFS Archive (e.g. DATA/SC.AFS)",
+            filetypes=[("AFS Archive", "*.AFS *.afs"), ("All Files", "*.*")],
+            parent=self.root,
+        )
+        if not afs_path:
             return
 
-        inline_size = struct.unpack("<I", data[scene_base : scene_base + 4])[0]
-        bytecode_start = scene_base + inline_size
-        self.original_header = bytearray(data[:bytecode_start])
+        try:
+            archive = AFSArchive(afs_path)
+            if not archive.entries:
+                raise ValueError("Selected AFS archive contains no files.")
+        except Exception as e:
+            messagebox.showerror("AFS Load Error", str(e), parent=self.root)
+            return
 
-        if data[0x00:0x10] == VOICE_DISABLED_SENTINEL:
-            self.lbl_voice_loaded.config(text="Imported: Disabled", fg="firebrick")
-        else:
-            imp_base = struct.unpack_from("<H", data, 0)[0]
-            self.lbl_voice_loaded.config(text=f"Imported: Base {imp_base} (0x{imp_base:04X})", fg="darkblue")
-        self.cbo_voice.current(0)
-        self._on_voice_preset_selected()
+        # Find the first valid script entry to load initially
+        loaded_idx = None
+        first_err = None
+        for idx in range(len(archive.entries)):
+            ent = archive.entries[idx]
+            try:
+                data = archive.read_entry(idx)
+                label = f"{os.path.basename(afs_path)} -> [{idx:02d}] {ent['name']}"
+                self._load_obj_bytes(data, label)
+                loaded_idx = idx
+                break
+            except Exception as err:
+                if first_err is None:
+                    first_err = err
 
-        self.jump_targets = {}
-        self.mc_targets = {}
+        if loaded_idx is None:
+            messagebox.showerror(
+                "No Script Files Found",
+                f"Loaded {os.path.basename(afs_path)} ({len(archive.entries)} entries), "
+                f"but none could be parsed as valid SC.AFS script .OBJ files.\n\nFirst error: {first_err}",
+                parent=self.root,
+            )
+            return
 
-        mc_offset_rel = struct.unpack("<I", data[0x88:0x8C])[0]
-        mc_offset_ptr = 0x80 + mc_offset_rel
-        mc_block_count = struct.unpack("<I", data[0x8C:0x90])[0]
+        self.afs_archive = archive
+        self.afs_entry_idx = loaded_idx
+        self._refresh_afs_dropdown(select_idx=loaded_idx)
+        if not self.afs_frame.winfo_ismapped():
+            self.afs_frame.pack(pady=(2, 4), padx=8, fill=tk.X, before=self.voice_frame)
 
-        if mc_offset_ptr > 0x90 and mc_block_count > 0:
-            current_mc = mc_offset_ptr
-            for m in range(mc_block_count):
-                if current_mc >= scene_base:
-                    break
+    def _on_afs_file_selected(self, event=None):
+        if not self.afs_archive:
+            return
+        new_idx = self.cbo_afs_files.current()
+        if new_idx < 0 or new_idx >= len(self.afs_archive.entries):
+            return
+        if new_idx == self.afs_entry_idx and not self.is_custom_script:
+            return
 
-                mc_id_val = struct.unpack("<I", data[current_mc : current_mc + 4])[0]
+        ent = self.afs_archive.entries[new_idx]
+        if not self._confirm_discard_changes(f"switch to [{new_idx:02d}] {ent['name']}"):
+            if self.afs_entry_idx is not None:
+                self.cbo_afs_files.current(self.afs_entry_idx)
+            return
 
-                for opt in range(7):
-                    opt_pos = current_mc + 4 + (opt * 4)
-                    if opt_pos + 4 <= scene_base:
-                        v_rel = struct.unpack("<I", data[opt_pos : opt_pos + 4])[0]
-                        if v_rel > 0:
-                            idx_in_shorts = (scene_base + v_rel - bytecode_start) // 2
-                            if idx_in_shorts not in self.mc_targets:
-                                self.mc_targets[idx_in_shorts] = []
-                            self.mc_targets[idx_in_shorts].append((m, opt, mc_id_val))
-                current_mc += 32
-
-        pointer_count = (inline_size - 4) // 4
-        for ptr_idx in range(pointer_count):
-            ptr_pos = scene_base + 4 + (ptr_idx * 4)
-            ptr_val = struct.unpack("<i", data[ptr_pos : ptr_pos + 4])[0]
-            if ptr_val > 0:
-                idx_in_shorts = (scene_base + ptr_val - bytecode_start) // 2
-                if idx_in_shorts not in self.jump_targets:
-                    self.jump_targets[idx_in_shorts] = []
-                self.jump_targets[idx_in_shorts].append(ptr_idx)
-
-        shorts = []
-        for i in range(bytecode_start, len(data), 2):
-            if i + 2 <= len(data):
-                shorts.append(struct.unpack("<h", data[i : i + 2])[0])
-
-        self.nodes.clear()
-        self.listbox.delete(0, tk.END)
-        self._decode_shorts_to_nodes(shorts)
-        print(f"Imported from {filepath} with custom kanji mapped.")
+        try:
+            data = self.afs_archive.read_entry(new_idx)
+            label = f"{os.path.basename(self.afs_archive.path)} -> [{new_idx:02d}] {ent['name']}"
+            self._load_obj_bytes(data, label)
+            self.afs_entry_idx = new_idx
+        except Exception as e:
+            messagebox.showerror("AFS Entry Load Error", str(e), parent=self.root)
+            if self.afs_entry_idx is not None:
+                self.cbo_afs_files.current(self.afs_entry_idx)
 
     def add_text_block(self):
         text_node = {"type": "TEXT_BLOCK", "text": "New Text", "display": "[TEXT] New Text"}
@@ -1675,9 +2164,11 @@ class SCScriptTab(tk.Frame):
         if selection:
             idx = selection[0] + 1
             self.nodes.insert(idx, text_node)
+            self._mark_dirty()
             self.refresh_listbox(idx)
         else:
             self.nodes.append(text_node)
+            self._mark_dirty()
             self.refresh_listbox(len(self.nodes) - 1)
 
     def add_mc_anchor(self):
@@ -1723,9 +2214,11 @@ class SCScriptTab(tk.Frame):
         if selection:
             idx = selection[0] + 1
             self.nodes.insert(idx, new_node)
+            self._mark_dirty()
             self.refresh_listbox(idx)
         else:
             self.nodes.append(new_node)
+            self._mark_dirty()
             self.refresh_listbox(len(self.nodes) - 1)
 
     def add_jump_anchor(self):
@@ -1736,23 +2229,146 @@ class SCScriptTab(tk.Frame):
             if selection:
                 idx = selection[0] + 1
                 self.nodes.insert(idx, new_node)
+                self._mark_dirty()
                 self.refresh_listbox(idx)
             else:
                 self.nodes.append(new_node)
+                self._mark_dirty()
                 self.refresh_listbox(len(self.nodes) - 1)
+
+    def _prompt_afs_compile_dialog(self, compiled_bytes):
+        """
+        Prompts the user before modifying a loaded AFS archive, offering:
+          - Replace the currently selected AFS slot
+          - Append as a new file at the end of the AFS (e.g. for >8 chapters)
+          - Export as a standalone .OBJ file
+          - Cancel
+        Returns (action, append_filename).
+        """
+        afs = self.afs_archive
+        afs_name = os.path.basename(afs.path)
+        new_sz = len(compiled_bytes)
+        next_idx = len(afs.entries)
+        suggested_name = afs.suggest_next_filename(".obj")
+        can_replace = self.afs_entry_idx is not None and 0 <= self.afs_entry_idx < len(afs.entries)
+
+        default_choice = "append" if (self.is_custom_script or not can_replace) else "replace"
+        result = {"action": "cancel", "name": suggested_name}
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Save Compiled Script (AFS Loaded)")
+        dlg.transient(self.root)
+        dlg.grab_set()
+        dlg.resizable(False, False)
+
+        container = tk.Frame(dlg, padx=14, pady=12)
+        container.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(
+            container,
+            text=f"Archive: {afs_name}  ({len(afs.entries)} files)  |  Compiled size: {new_sz:,} B",
+            font=("Segoe UI", 9, "bold"),
+            fg="navy",
+            anchor="w",
+        ).pack(fill=tk.X, pady=(0, 8))
+
+        choice_var = tk.StringVar(value=default_choice)
+
+        if can_replace:
+            ent = afs.entries[self.afs_entry_idx]
+            old_sz = ent["size"]
+            tk.Radiobutton(
+                container,
+                text=(
+                    f"Replace existing slot [{self.afs_entry_idx:02d}] {ent['name']}  "
+                    f"({old_sz:,} B -> {new_sz:,} B, {new_sz - old_sz:+,} B)"
+                ),
+                variable=choice_var,
+                value="replace",
+                anchor="w",
+            ).pack(fill=tk.X, pady=2)
+
+        tk.Radiobutton(
+            container,
+            text=f"Append as new file at end of AFS (New Slot [{next_idx:02d}] — Chapter {next_idx + 1})",
+            variable=choice_var,
+            value="append",
+            anchor="w",
+        ).pack(fill=tk.X, pady=(6, 2))
+
+        name_row = tk.Frame(container, padx=22)
+        name_row.pack(fill=tk.X, pady=(0, 6))
+        tk.Label(name_row, text="New Filename:").pack(side=tk.LEFT, padx=(0, 6))
+        ent_name = tk.Entry(name_row, width=28)
+        ent_name.insert(0, suggested_name)
+        ent_name.pack(side=tk.LEFT)
+        if not afs.has_dir:
+            tk.Label(name_row, text="(headerless AFS: index only)", fg="gray45").pack(side=tk.LEFT, padx=(6, 0))
+
+        tk.Radiobutton(
+            container,
+            text="Export as a standalone .OBJ file instead...",
+            variable=choice_var,
+            value="export",
+            anchor="w",
+        ).pack(fill=tk.X, pady=(2, 6))
+
+        notes = []
+        if not os.path.exists(afs.path + ".bak"):
+            notes.append("• A one-time .bak backup will be created before modifying the AFS.")
+        if next_idx >= 8:
+            notes.append("• Appending past 8 chapters requires the >8-chapter SLPS patch to load in-game.")
+        if notes:
+            tk.Label(
+                container,
+                text="\n".join(notes),
+                fg="gray35",
+                justify=tk.LEFT,
+                anchor="w",
+            ).pack(fill=tk.X, pady=(4, 8))
+
+        def update_name_state(*_):
+            if choice_var.get() == "append" and afs.has_dir:
+                ent_name.config(state=tk.NORMAL)
+            else:
+                ent_name.config(state=tk.DISABLED)
+
+        choice_var.trace_add("write", update_name_state)
+        update_name_state()
+
+        def on_confirm():
+            act = choice_var.get()
+            fname = ent_name.get().strip()
+            if act == "append" and afs.has_dir:
+                if not fname:
+                    messagebox.showerror("Missing Filename", "Please enter a filename for the new AFS entry.", parent=dlg)
+                    return
+                if len(fname.encode("shift_jis", errors="replace")) > 31:
+                    messagebox.showerror("Filename Too Long", "AFS filenames must be 31 bytes or fewer.", parent=dlg)
+                    return
+            result["action"] = act
+            result["name"] = fname or suggested_name
+            dlg.destroy()
+
+        def on_cancel():
+            result["action"] = "cancel"
+            dlg.destroy()
+
+        btn_row = tk.Frame(container)
+        btn_row.pack(fill=tk.X, pady=(6, 0))
+        tk.Button(btn_row, text="Cancel", width=12, command=on_cancel).pack(side=tk.RIGHT, padx=(6, 0))
+        tk.Button(btn_row, text="Confirm", width=14, bg="lightgreen", font=("Segoe UI", 9, "bold"), command=on_confirm).pack(side=tk.RIGHT)
+
+        dlg.protocol("WM_DELETE_WINDOW", on_cancel)
+        dlg.bind("<Return>", lambda e: on_confirm())
+        dlg.bind("<Escape>", lambda e: on_cancel())
+        dlg.focus_force()
+        self.root.wait_window(dlg)
+        return result["action"], result["name"]
 
     def compile(self):
         if not self.nodes:
             messagebox.showwarning("Warning", "There are no nodes to compile!", parent=self.root)
-            return
-
-        filepath = filedialog.asksaveasfilename(
-            defaultextension=".obj",
-            filetypes=[("PS2 Object Files", "*.obj"), ("All Files", "*.*")],
-            title="Save Compiled Script As...",
-            parent=self.root,
-        )
-        if not filepath:
             return
 
         try:
@@ -1763,10 +2379,90 @@ class SCScriptTab(tk.Frame):
 
         compiler = VridgeCompiler(original_header=self.original_header)
         try:
-            compiler.compile_script(self.nodes, output_file=filepath, voice_base=voice_base)
-            messagebox.showinfo("Success", f"Compiled successfully!\nSaved to: {filepath}", parent=self.root)
+            compiled_bytes = compiler.compile_bytes(self.nodes, voice_base=voice_base)
         except Exception as e:
             messagebox.showerror("Compile Error", f"An error occurred:\n{str(e)}", parent=self.root)
+            return
+
+        default_save_name = ""
+        if self.afs_archive is not None:
+            action, append_name = self._prompt_afs_compile_dialog(compiled_bytes)
+            if action == "cancel":
+                return
+            if action == "replace":
+                ent = self.afs_archive.entries[self.afs_entry_idx]
+                try:
+                    self.afs_archive.replace_entry_and_save(
+                        self.afs_entry_idx, compiled_bytes, make_backup=True
+                    )
+                    self._refresh_afs_dropdown(select_idx=self.afs_entry_idx)
+                    self.is_custom_script = False
+                    self.current_source_name = (
+                        f"{os.path.basename(self.afs_archive.path)} -> [{self.afs_entry_idx:02d}] {ent['name']}"
+                    )
+                    self.dirty = False
+                    messagebox.showinfo(
+                        "AFS Updated",
+                        f"Compiled and reinserted successfully!\n\n"
+                        f"Archive: {self.afs_archive.path}\n"
+                        f"Slot: [{self.afs_entry_idx:02d}] {ent['name']} ({len(compiled_bytes):,} bytes)",
+                        parent=self.root,
+                    )
+                except Exception as e:
+                    messagebox.showerror("AFS Save Error", f"Failed to update AFS archive:\n{str(e)}", parent=self.root)
+                return
+            if action == "append":
+                try:
+                    new_idx = self.afs_archive.append_entry_and_save(
+                        append_name, compiled_bytes, make_backup=True
+                    )
+                    new_ent = self.afs_archive.entries[new_idx]
+                    self.afs_entry_idx = new_idx
+                    self.is_custom_script = False
+                    self.current_source_name = (
+                        f"{os.path.basename(self.afs_archive.path)} -> [{new_idx:02d}] {new_ent['name']}"
+                    )
+                    self._refresh_afs_dropdown(select_idx=new_idx)
+                    self.dirty = False
+                    extra_note = (
+                        "\n\nNote: This archive now has more than 8 script slots — make sure your ISO/SLPS is patched for >8 chapters."
+                        if len(self.afs_archive.entries) > 8
+                        else ""
+                    )
+                    messagebox.showinfo(
+                        "Appended to AFS",
+                        f"Compiled and appended new file to AFS successfully!\n\n"
+                        f"Archive: {self.afs_archive.path}\n"
+                        f"New Slot: [{new_idx:02d}] {new_ent['name']} ({len(compiled_bytes):,} bytes)\n"
+                        f"Total Files: {len(self.afs_archive.entries)}{extra_note}",
+                        parent=self.root,
+                    )
+                except Exception as e:
+                    messagebox.showerror("AFS Append Error", f"Failed to append to AFS archive:\n{str(e)}", parent=self.root)
+                return
+            # action == "export"
+            if self.is_custom_script or self.afs_entry_idx is None:
+                default_save_name = append_name or self.afs_archive.suggest_next_filename(".obj")
+            else:
+                default_save_name = self.afs_archive.entries[self.afs_entry_idx]["name"]
+
+        filepath = filedialog.asksaveasfilename(
+            defaultextension=".obj",
+            initialfile=default_save_name,
+            filetypes=[("PS2 Object Files", "*.obj"), ("All Files", "*.*")],
+            title="Save Compiled Script As...",
+            parent=self.root,
+        )
+        if not filepath:
+            return
+
+        try:
+            with open(filepath, "wb") as f:
+                f.write(compiled_bytes)
+            self.dirty = False
+            messagebox.showinfo("Success", f"Compiled successfully!\nSaved to: {filepath}", parent=self.root)
+        except Exception as e:
+            messagebox.showerror("Save Error", f"An error occurred:\n{str(e)}", parent=self.root)
 
 
 # ==========================================
@@ -2360,6 +3056,13 @@ class VridgeEditor(tk.Tk):
 
         self.notebook.add(self.sc_tab, text="SC Editing")
         self.notebook.add(self.album_tab, text="Album Text Editing")
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _on_close(self):
+        if self.sc_tab.dirty:
+            if not self.sc_tab._confirm_discard_changes("exit"):
+                return
+        self.destroy()
 
 
 if __name__ == "__main__":

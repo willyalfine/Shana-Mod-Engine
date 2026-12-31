@@ -112,15 +112,15 @@ STOCK_BATTLE_VALUES = [
 # Hardcoded PH[0] MIPS 'addiu' immediates for Menu/Battle BGM and Battle/UI SFX
 # (key, label, va, stock_val, channel_key)
 HARDCODED_AUDIO_ADDIUS = [
-    ("menu_bgm_1",          "Menu / System BGM #1 (0x001AAF04)",    0x001AAF04, 10, "BGM"),
-    ("menu_bgm_2",          "Menu / System BGM #2 (0x001D6BB4)",    0x001D6BB4, 15, "BGM"),
+    ("menu_bgm_1",          "Battle Menu BGM (0x001AAF04)",    0x001AAF04, 10, "BGM"),
+    ("menu_bgm_2",          "Main Menu BGM (0x001D6BB4)",    0x001D6BB4, 15, "BGM"),
     ("battle_bgm_p2",       "Battle Phase-2 BGM (Battles 0-8)",     0x001E53CC, 18, "BGM"),
     ("battle_bgm_p2_final", "Battle Phase-2 BGM (Battle 9 / Final)", 0x001E53D0, 20, "BGM"),
-    ("battle_sfx_1",        "Battle SFX #1 (0x001E5FA8)",           0x001E5FA8, 65, "SFX"),
-    ("battle_sfx_2",        "Battle SFX #2 (0x001E5FE0)",           0x001E5FE0, 66, "SFX"),
-    ("battle_sfx_3",        "Battle SFX #3 (0x001E5EA0)",           0x001E5EA0, 67, "SFX"),
-    ("ui_sfx_68",           "UI / Menu SFX (0x001BFADC)",           0x001BFADC, 68, "SFX"),
-    ("ui_sfx_base",         "UI / Menu SFX Base (+idx, 0x001BF458)", 0x001BF458, 62, "SFX"),
+    ("battle_sfx_1",        "Battle SFX Start (0x001E5FA8)",           0x001E5FA8, 65, "SFX"),
+    ("battle_sfx_2",        "Battle SFX Win (0x001E5FE0)",           0x001E5FE0, 66, "SFX"),
+    ("battle_sfx_3",        "Battle SFX Lose (0x001E5EA0)",           0x001E5EA0, 67, "SFX"),
+    ("ui_sfx_68",           "UI Select (?) SFX (0x001BFADC)",           0x001BFADC, 68, "SFX"),
+    ("ui_sfx_base",         "Timed Attack/Move (?) SFX Base (+idx, 0x001BF458)", 0x001BF458, 62, "SFX"),
 ]
 
 # Battle Event Script Table @ 0x002431D0 (10 battles x 2 sides x 64B mini-scripts)
@@ -511,6 +511,186 @@ def format_size(num_bytes: int) -> str:
     return f"{num_bytes / (1024 * 1024):.2f} MB"
 
 
+def read_wav_loop_points(wav_path: str) -> Optional[dict]:
+    """
+    Inspects a RIFF/WAVE file for embedded loop points from:
+      1. 'smpl' chunk with a non-zero loop start
+      2. 'cue ' + 'LIST/adtl' ('labl') markers (how FL Studio Playlist Marker loop exports)
+      3. 'smpl' chunk starting at 0 (full-track fallback)
+    Returns a dict with sample_rate, total_samples, loop_start_sample, loop_end_sample,
+    loop_start_sec, loop_end_sec, has_custom_loop, and source description, or None.
+    """
+    if not wav_path or not os.path.exists(wav_path):
+        return None
+    try:
+        with open(wav_path, "rb") as fp:
+            riff = fp.read(12)
+            if len(riff) < 12 or riff[:4] != b"RIFF" or riff[8:12] != b"WAVE":
+                return None
+
+            sample_rate = 0
+            block_align = 0
+            data_size = 0
+            smpl_loop = None  # (start_smp, end_smp_incl)
+            cues: List[Tuple[int, int]] = []
+            labels: Dict[int, str] = {}
+
+            while True:
+                hdr = fp.read(8)
+                if len(hdr) < 8:
+                    break
+                cid = hdr[:4]
+                csz = struct.unpack("<I", hdr[4:8])[0]
+                next_pos = fp.tell() + csz + (csz & 1)
+
+                if cid == b"fmt " and csz >= 16:
+                    raw = fp.read(16)
+                    _, _, sr, _, ba, _ = struct.unpack("<HHIIHH", raw)
+                    sample_rate = sr
+                    block_align = ba
+                elif cid == b"data":
+                    data_size = csz
+                elif cid == b"smpl" and csz >= 36:
+                    raw = fp.read(csz)
+                    vals = struct.unpack_from("<9I", raw, 0)
+                    num_loops = vals[7]
+                    if num_loops >= 1 and len(raw) >= 60:
+                        _, _, l_start, l_end, _, _ = struct.unpack_from("<6I", raw, 36)
+                        if l_end > l_start:
+                            smpl_loop = (l_start, l_end)
+                elif cid == b"cue " and csz >= 4:
+                    raw = fp.read(csz)
+                    num_cues = struct.unpack_from("<I", raw, 0)[0]
+                    for k in range(num_cues):
+                        off = 4 + k * 24
+                        if off + 24 <= len(raw):
+                            c_id, c_pos, _, _, _, c_off = struct.unpack_from("<II4sIII", raw, off)
+                            cues.append((c_id, c_off if c_off else c_pos))
+                elif cid == b"LIST" and csz >= 4:
+                    raw = fp.read(csz)
+                    if raw[:4] == b"adtl":
+                        pos = 4
+                        while pos + 8 <= len(raw):
+                            sub_id = raw[pos : pos + 4]
+                            sub_sz = struct.unpack_from("<I", raw, pos + 4)[0]
+                            sub_data = raw[pos + 8 : pos + 8 + sub_sz]
+                            if sub_id == b"labl" and len(sub_data) >= 4:
+                                c_id = struct.unpack_from("<I", sub_data, 0)[0]
+                                txt = sub_data[4:].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+                                labels[c_id] = txt
+                            pos += 8 + sub_sz + (sub_sz & 1)
+
+                fp.seek(next_pos)
+    except Exception:
+        return None
+
+    if sample_rate <= 0 or block_align <= 0 or data_size <= 0:
+        return None
+
+    total_samples = data_size // block_align
+    if total_samples <= 1:
+        return None
+
+    def _make_result(l_start: int, l_end: int, source: str) -> dict:
+        l_start = max(0, min(l_start, total_samples - 1))
+        l_end = max(l_start + 1, min(l_end, total_samples))
+        return {
+            "sample_rate": sample_rate,
+            "total_samples": total_samples,
+            "loop_start_sample": l_start,
+            "loop_end_sample": l_end,
+            "loop_start_sec": l_start / float(sample_rate),
+            "loop_end_sec": l_end / float(sample_rate),
+            "has_custom_loop": (l_start > 0 or l_end < total_samples),
+            "source": source,
+        }
+
+    # Priority 1: smpl chunk with an explicit non-zero loop start
+    if smpl_loop is not None and smpl_loop[0] > 0:
+        return _make_result(smpl_loop[0], smpl_loop[1] + 1, "WAV smpl chunk")
+
+    # Priority 2: cue + LIST/adtl markers (FL Studio Playlist Marker loop exports start/end here)
+    if cues:
+        cue_items = sorted([(pos, labels.get(cid, "")) for cid, pos in cues], key=lambda x: x[0])
+
+        start_tags = {"start", "loop", "loop start", "loop_start", "loopstart", "marker loop"}
+        end_tags = {"end", "loop end", "loop_end", "loopend"}
+
+        start_match = next(((p, lbl) for p, lbl in cue_items if lbl.lower() in start_tags), None)
+        end_match = next(((p, lbl) for p, lbl in reversed(cue_items) if lbl.lower() in end_tags), None)
+
+        if start_match is not None:
+            l_start, s_lbl = start_match
+            if end_match is not None and end_match[0] > l_start:
+                l_end, e_lbl = end_match
+                src = f"WAV cue markers ('{s_lbl}' -> '{e_lbl}')"
+            else:
+                l_end = total_samples
+                src = f"WAV cue marker ('{s_lbl}' -> file end)"
+            if l_end > l_start:
+                return _make_result(l_start, l_end, src)
+
+        # Fallback: non-zero interior cue marker (e.g. unnamed FL Studio loop marker)
+        interior = [(p, lbl) for p, lbl in cue_items if 0 < p < total_samples]
+        if interior:
+            l_start, s_lbl = interior[0]
+            after = [(p, lbl) for p, lbl in cue_items if p > l_start]
+            if after:
+                l_end, e_lbl = after[-1]
+                src = f"WAV cue markers ('{s_lbl or 'cue'}' -> '{e_lbl or 'end'}')"
+            else:
+                l_end = total_samples
+                src = f"WAV cue marker ('{s_lbl or 'cue'}' -> file end)"
+            return _make_result(l_start, l_end, src)
+
+    # Priority 3: smpl chunk starting at 0
+    if smpl_loop is not None:
+        return _make_result(smpl_loop[0], smpl_loop[1] + 1, "WAV smpl chunk (full track)")
+
+    return None
+
+
+def parse_loop_input(text: str, unit: str) -> Optional[float]:
+    """
+    Parses a Loop Start/End text field.
+    - unit == "Samples": accepts integer sample counts (commas/underscores allowed)
+    - unit == "Seconds": accepts float seconds (e.g. '12.5') or M:SS.sss (e.g. '2:19.0')
+    Returns None if blank; raises ValueError if invalid or negative.
+    """
+    s = text.strip()
+    if not s:
+        return None
+    if unit == "Samples":
+        cleaned = s.replace(",", "").replace("_", "")
+        val = int(cleaned, 10)
+        if val < 0:
+            raise ValueError("Sample index must be non-negative.")
+        return float(val)
+    if ":" in s:
+        parts = s.split(":")
+        if len(parts) == 2:
+            mins = float(parts[0])
+            secs = float(parts[1])
+            val = mins * 60.0 + secs
+        elif len(parts) == 3:
+            hrs = float(parts[0])
+            mins = float(parts[1])
+            secs = float(parts[2])
+            val = hrs * 3600.0 + mins * 60.0 + secs
+        else:
+            raise ValueError("Invalid timestamp format.")
+    else:
+        val = float(s)
+    if val < 0:
+        raise ValueError("Time value must be non-negative.")
+    return val
+
+
+def format_sec_clean(sec: float) -> str:
+    s = f"{sec:.6f}".rstrip("0").rstrip(".")
+    return s if s else "0"
+
+
 def parse_adx_header(hdr: bytes) -> dict:
     info = {
         "valid": False,
@@ -520,6 +700,8 @@ def parse_adx_header(hdr: bytes) -> dict:
         "total_samples": 0,
         "duration": 0.0,
         "loop": False,
+        "loop_start": 0,
+        "loop_end": 0,
         "version": 0,
     }
     if len(hdr) < 20:
@@ -541,22 +723,34 @@ def parse_adx_header(hdr: bytes) -> dict:
 
     duration = total_samples / float(sample_rate)
     loop = False
+    l_start = 0
+    l_end = 0
     if enc_type in (3, 4):
         if version == 3 and len(hdr) >= 0x2C and c_off >= 0x26:
             loop_flag = struct.unpack_from(">I", hdr, 0x18)[0]
-            l_start = struct.unpack_from(">I", hdr, 0x1C)[0]
-            l_end = struct.unpack_from(">I", hdr, 0x24)[0]
-            if loop_flag == 1 and l_end > l_start and l_end <= total_samples:
+            cand_start = struct.unpack_from(">I", hdr, 0x1C)[0]
+            cand_end = struct.unpack_from(">I", hdr, 0x24)[0]
+            if loop_flag == 1 and cand_end > cand_start and cand_end <= total_samples:
                 loop = True
+                l_start = cand_start
+                l_end = cand_end
         elif version == 4 and len(hdr) >= 0x38 and c_off >= 0x32:
             loop_flag = struct.unpack_from(">I", hdr, 0x24)[0]
-            l_start = struct.unpack_from(">I", hdr, 0x28)[0]
-            l_end = struct.unpack_from(">I", hdr, 0x30)[0]
-            if loop_flag == 1 and l_end > l_start and l_end <= total_samples:
+            cand_start = struct.unpack_from(">I", hdr, 0x28)[0]
+            cand_end = struct.unpack_from(">I", hdr, 0x30)[0]
+            if loop_flag == 1 and cand_end > cand_start and cand_end <= total_samples:
                 loop = True
+                l_start = cand_start
+                l_end = cand_end
 
     ch_str = "Mono" if channels == 1 else ("Stereo" if channels == 2 else f"{channels}ch")
-    loop_str = " [Loop]" if loop else ""
+    if loop:
+        if l_start > 0 or l_end < total_samples:
+            loop_str = f" [Loop {l_start / float(sample_rate):.2f}s-{l_end / float(sample_rate):.2f}s]"
+        else:
+            loop_str = " [Loop]"
+    else:
+        loop_str = ""
     fmt_tag = "AHX" if enc_type in (0x10, 0x11) else f"ADX v{version}"
     info.update(
         {
@@ -566,6 +760,8 @@ def parse_adx_header(hdr: bytes) -> dict:
             "total_samples": total_samples,
             "duration": duration,
             "loop": loop,
+            "loop_start": l_start,
+            "loop_end": l_end,
             "version": version,
             "summary": f"{fmt_tag} | {sample_rate}Hz {ch_str} | {duration:.2f}s{loop_str}",
         }
@@ -579,12 +775,16 @@ def normalize_adx_for_vo(
     loop: bool = False,
     loop_start_sec: Optional[float] = None,
     loop_end_sec: Optional[float] = None,
+    loop_start_sample: Optional[int] = None,
+    loop_end_sample: Optional[int] = None,
+    source_sample_rate: Optional[int] = None,
 ) -> dict:
     """
     Rewrites an FFmpeg-encoded ADX into a PS2 VO.AFS-compliant CRI ADX v4 file:
     - Fixes FFmpeg's total_samples = 0 bug by counting exact 18-byte/ch ADX frames
     - Non-looping (SFX / Battle Voice / Story Voice): 40-byte (0x0028) header (c_off = 0x0024)
     - Looping (BGM / BGSFX): 2048-byte (0x0800) header (c_off = 0x07FC) with v4 loop table @ 0x20..0x37
+    - Accepts loop points in exact samples or seconds, snapping cleanly to 32-sample CRI ADX frame boundaries
     - Appends a frame-aligned 0x8001 end-of-stream block
     """
     with open(src_path, "rb") as f:
@@ -623,15 +823,46 @@ def normalize_adx_for_vo(
     total_samples = num_frames * 32
 
     if loop:
-        hdr_size = 0x0800
-        c_off = 0x07FC
+        # Compute 32-sample frame-aligned loop points (preferring exact sample counts when provided)
+        if loop_start_sample is not None and loop_start_sample > 0:
+            scaled_start = (
+                loop_start_sample * sample_rate / float(source_sample_rate)
+                if source_sample_rate and source_sample_rate != sample_rate
+                else float(loop_start_sample)
+            )
+            l_start_frame = min(num_frames - 1, max(0, int(round(scaled_start / 32.0))))
+        elif loop_start_sec is not None and loop_start_sec > 0:
+            l_start_frame = min(num_frames - 1, max(0, int(round((loop_start_sec * sample_rate) / 32.0))))
+        else:
+            l_start_frame = 0
+
+        if loop_end_sample is not None and loop_end_sample > 0:
+            scaled_end = (
+                loop_end_sample * sample_rate / float(source_sample_rate)
+                if source_sample_rate and source_sample_rate != sample_rate
+                else float(loop_end_sample)
+            )
+            l_end_frame = min(num_frames, max(l_start_frame + 1, int(round(scaled_end / 32.0))))
+        elif loop_end_sec is not None and loop_end_sec > 0:
+            l_end_frame = min(num_frames, max(l_start_frame + 1, int(round((loop_end_sec * sample_rate) / 32.0))))
+        else:
+            l_end_frame = num_frames
+
+        # Size header so loop_start_byte lands on an exact 0x800 (2048-byte) PS2 DVD sector boundary
+        # (yields 0x0800 when l_start_frame == 0; >= 0x40 leaves room for v4 loop table + "(c)CRI")
+        min_hdr = 0x40
+        hdr_size = (-(l_start_frame * frame_stride)) % 0x800
+        while hdr_size < min_hdr:
+            hdr_size += 0x800
+        c_off = hdr_size - 4
+
         header = bytearray(hdr_size)
         struct.pack_into(
             ">HHBBBBIIHBB",
             header,
             0,
             0x8000,         # Magic
-            c_off,          # Copyright offset -> audio starts at 0x0800
+            c_off,          # Copyright offset -> audio starts at hdr_size
             3,              # Standard ADX
             18,             # Block size
             4,              # Bit depth
@@ -643,17 +874,6 @@ def normalize_adx_for_vo(
             0,              # Flags (unencrypted)
         )
 
-        # Compute frame-aligned loop points
-        if loop_start_sec is not None and loop_start_sec > 0:
-            l_start_frame = min(num_frames - 1, max(0, int((loop_start_sec * sample_rate) // 32)))
-        else:
-            l_start_frame = 0
-
-        if loop_end_sec is not None and loop_end_sec > 0:
-            l_end_frame = min(num_frames, max(l_start_frame + 1, int((loop_end_sec * sample_rate) // 32)))
-        else:
-            l_end_frame = num_frames
-
         l_start_sample = l_start_frame * 32
         l_start_byte = hdr_size + l_start_frame * frame_stride
         l_end_sample = l_end_frame * 32
@@ -663,14 +883,21 @@ def normalize_adx_for_vo(
             ">IIIIII",
             header,
             0x20,
-            1,               # Loop info version / count
-            1,               # Loop enabled flag
+            1,               # AlignmentSamples (0) + LoopEnabled (1)
+            1,               # Loop flag / type (1)
             l_start_sample,  # Loop start sample
-            l_start_byte,    # Loop start byte offset
+            l_start_byte,    # Loop start byte offset (exact 0x800 multiple)
             l_end_sample,    # Loop end sample
-            l_end_byte,      # Loop end byte offset
+            l_end_byte,      # Loop end byte offset (exact 0x8001 footer start)
         )
-        header[0x07FA:0x0800] = b"(c)CRI"
+        header[hdr_size - 6 : hdr_size] = b"(c)CRI"
+
+        # Pad the 0x8001 end-of-stream block cleanly to the next 0x800 (2048-byte) sector boundary
+        data_end = hdr_size + len(audio_bytes)
+        min_end = data_end + max(frame_stride, 18)
+        aligned_end = (min_end + 0x7FF) & ~0x7FF
+        pad_len = (aligned_end - data_end) - 4
+        footer = struct.pack(">HH", 0x8001, pad_len) + (b"\x00" * pad_len)
     else:
         hdr_size = 0x0028
         c_off = 0x0024
@@ -693,8 +920,8 @@ def normalize_adx_for_vo(
         )
         header[0x0022:0x0028] = b"(c)CRI"
 
-    pad_len = frame_stride - 4
-    footer = struct.pack(">HH", 0x8001, pad_len) + (b"\x00" * pad_len)
+        pad_len = frame_stride - 4
+        footer = struct.pack(">HH", 0x8001, pad_len) + (b"\x00" * pad_len)
 
     with open(dst_path, "wb") as f:
         f.write(header)
@@ -749,6 +976,9 @@ class AudioEntry:
     sample_rate: int = 0
     channels: int = 0
     total_samples: int = 0
+    loop: bool = False
+    loop_start: int = 0
+    loop_end: int = 0
     status: str = "Saved"
     orig_index: Optional[int] = None
 
@@ -829,6 +1059,11 @@ class VOAFSArchive:
                         adx_summary=adx["summary"],
                         adx_valid=adx["valid"],
                         sample_rate=adx["sample_rate"],
+                        channels=adx["channels"],
+                        total_samples=adx["total_samples"],
+                        loop=adx["loop"],
+                        loop_start=adx["loop_start"],
+                        loop_end=adx["loop_end"],
                         status="Saved",
                         orig_index=i,
                     )
@@ -999,7 +1234,7 @@ class ShanaSoundManager(tk.Tk):
             pass
 
         self.base_dir = os.path.dirname(os.path.abspath(__file__))
-        icon_path = os.path.join(self.base_dir, "domino.ico")
+        icon_path = os.path.join(self.base_dir, "mea.ico")
         if os.path.exists(icon_path):
             try:
                 self.iconbitmap(icon_path)
@@ -1041,6 +1276,7 @@ class ShanaSoundManager(tk.Tk):
         self.var_search = tk.StringVar()
         self.var_add_section = tk.StringVar(value="BGM")
         self.var_auto_patch_slps = tk.BooleanVar(value=True)
+        self.var_use_wav_markers = tk.BooleanVar(value=True)
 
         # Converter tab state
         self.var_dec_in = tk.StringVar()
@@ -1051,8 +1287,12 @@ class ShanaSoundManager(tk.Tk):
         self.var_enc_out = tk.StringVar()
         self.var_enc_preset = tk.StringVar(value=list(ENCODE_PRESETS.keys())[0])
         self.var_enc_loop = tk.BooleanVar(value=True)
+        self.var_enc_auto_wav_markers = tk.BooleanVar(value=True)
+        self.var_enc_loop_unit = tk.StringVar(value="Seconds")
+        self._prev_enc_loop_unit = "Seconds"
         self.var_enc_loop_start = tk.StringVar(value="0")
         self.var_enc_loop_end = tk.StringVar(value="")
+        self._enc_wav_info: Optional[dict] = None
 
         self.battle_field_vars = {k: tk.StringVar() for k, *_ in BATTLE_AUDIO_FIELDS}
         self.battle_field_hints: Dict[str, tk.Label] = {}
@@ -1140,6 +1380,12 @@ class ShanaSoundManager(tk.Tk):
             row_opts,
             text="Auto-patch SLPS_255.99 bounds & Battle/UI tables on Save",
             variable=self.var_auto_patch_slps,
+        ).pack(side=tk.LEFT, padx=(0, 14))
+
+        tk.Checkbutton(
+            row_opts,
+            text="Auto-use embedded WAV loop markers (cue / smpl) on BGM/BGSFX import",
+            variable=self.var_use_wav_markers,
         ).pack(side=tk.LEFT, padx=(0, 14))
 
         self.btn_sync_slps_only = tk.Button(
@@ -1425,34 +1671,57 @@ class ShanaSoundManager(tk.Tk):
         cbo_preset.bind("<<ComboboxSelected>>", self._on_encode_preset_change)
 
         loop_row = tk.Frame(enc_lf)
-        loop_row.grid(row=3, column=1, columnspan=2, sticky="w", padx=4, pady=(4, 8))
+        loop_row.grid(row=3, column=1, columnspan=2, sticky="w", padx=4, pady=(4, 4))
 
         tk.Checkbutton(
             loop_row, text="Enable Loop", variable=self.var_enc_loop,
             command=self._toggle_loop_entries,
-        ).pack(side=tk.LEFT, padx=(0, 14))
+        ).pack(side=tk.LEFT, padx=(0, 12))
 
-        tk.Label(loop_row, text="Loop Start (sec):").pack(side=tk.LEFT, padx=(0, 4))
-        self.ent_loop_start = tk.Entry(loop_row, textvariable=self.var_enc_loop_start, width=9, justify="center")
+        tk.Label(loop_row, text="Units:").pack(side=tk.LEFT, padx=(0, 4))
+        self.cbo_loop_unit = ttk.Combobox(
+            loop_row, textvariable=self.var_enc_loop_unit, values=["Seconds", "Samples"],
+            state="readonly", width=9,
+        )
+        self.cbo_loop_unit.pack(side=tk.LEFT, padx=(0, 12))
+        self.cbo_loop_unit.bind("<<ComboboxSelected>>", self._on_loop_unit_change)
+
+        tk.Label(loop_row, text="Loop Start:").pack(side=tk.LEFT, padx=(0, 4))
+        self.ent_loop_start = tk.Entry(loop_row, textvariable=self.var_enc_loop_start, width=11, justify="center")
         self.ent_loop_start.pack(side=tk.LEFT, padx=(0, 12))
 
-        tk.Label(loop_row, text="Loop End (sec, blank = end):").pack(side=tk.LEFT, padx=(0, 4))
-        self.ent_loop_end = tk.Entry(loop_row, textvariable=self.var_enc_loop_end, width=9, justify="center")
-        self.ent_loop_end.pack(side=tk.LEFT)
+        tk.Label(loop_row, text="Loop End (blank = end):").pack(side=tk.LEFT, padx=(0, 4))
+        self.ent_loop_end = tk.Entry(loop_row, textvariable=self.var_enc_loop_end, width=11, justify="center")
+        self.ent_loop_end.pack(side=tk.LEFT, padx=(0, 10))
+
+        self.btn_read_wav_markers = tk.Button(
+            loop_row, text="Read WAV Markers", command=lambda: self._inspect_enc_wav_markers(force_fill=True)
+        )
+        self.btn_read_wav_markers.pack(side=tk.LEFT)
+
+        marker_row = tk.Frame(enc_lf)
+        marker_row.grid(row=4, column=1, columnspan=2, sticky="w", padx=4, pady=(0, 6))
+        tk.Checkbutton(
+            marker_row,
+            text="Auto-fill loop points from WAV markers (FL Studio cue / smpl)",
+            variable=self.var_enc_auto_wav_markers,
+        ).pack(side=tk.LEFT, padx=(0, 14))
+        self.lbl_enc_wav_markers = tk.Label(marker_row, text="", fg="gray45", anchor="w")
+        self.lbl_enc_wav_markers.pack(side=tk.LEFT)
 
         tk.Label(
             enc_lf,
             text=(
-                "Automatically resamples to 48000 Hz, fixes FFmpeg's sample-count bug, and writes stock VO.AFS headers:\n"
-                "• Looping (BGM / BGSFX): 2048-byte (0x0800) CRI ADX v4 header with loop table\n"
+                "Automatically resamples to 48000 Hz, fixes FFmpeg's sample-count bug, snaps loop points to 32-sample ADX frames, and writes stock VO.AFS headers:\n"
+                "• Looping (BGM / BGSFX): 2048-byte (0x0800) CRI ADX v4 header with loop table (accepts seconds like 12.5, M:SS like 2:19.0, or exact samples)\n"
                 "• Non-Looping (SFX / Battle Voice / Story Voice): 40-byte (0x0028) CRI ADX v4 header"
             ),
             fg="gray40",
             justify="left",
-        ).grid(row=4, column=1, columnspan=2, sticky="w", padx=6, pady=(2, 10))
+        ).grid(row=5, column=1, columnspan=2, sticky="w", padx=6, pady=(2, 10))
 
         enc_btn_row = tk.Frame(enc_lf)
-        enc_btn_row.grid(row=5, column=0, columnspan=3, pady=(4, 0))
+        enc_btn_row.grid(row=6, column=0, columnspan=3, pady=(4, 0))
         btn_enc = tk.Button(
             enc_btn_row, text="Encode to PS2 ADX", bg="lightgreen",
             font=("Segoe UI", 10, "bold"), padx=16, pady=4,
@@ -1494,6 +1763,7 @@ class ShanaSoundManager(tk.Tk):
             self.var_enc_in.set(p)
             if not self.var_enc_out.get().strip():
                 self.var_enc_out.set(os.path.splitext(p)[0] + ".adx")
+            self._inspect_enc_wav_markers(force_fill=False)
 
     def _browse_enc_out(self):
         p = filedialog.asksaveasfilename(
@@ -1503,6 +1773,74 @@ class ShanaSoundManager(tk.Tk):
         )
         if p:
             self.var_enc_out.set(p)
+
+    def _inspect_enc_wav_markers(self, force_fill: bool = False):
+        in_file = self.var_enc_in.get().strip()
+        info = read_wav_loop_points(in_file) if in_file and os.path.exists(in_file) else None
+        self._enc_wav_info = info
+
+        if not info:
+            self.lbl_enc_wav_markers.config(text="No embedded WAV loop markers found.", fg="gray45")
+            if force_fill:
+                messagebox.showinfo(
+                    "No WAV Markers Found",
+                    "No embedded 'cue' or 'smpl' loop markers were found in the selected input file.",
+                )
+            return
+
+        l_s_sec = info["loop_start_sec"]
+        l_e_sec = info["loop_end_sec"]
+        l_s_smp = info["loop_start_sample"]
+        l_e_smp = info["loop_end_sample"]
+        sr = info["sample_rate"]
+        src = info["source"]
+
+        if info["has_custom_loop"]:
+            self.lbl_enc_wav_markers.config(
+                text=f"Detected {src}: {l_s_sec:.3f}s ({l_s_smp:,} smp) -> {l_e_sec:.3f}s ({l_e_smp:,} smp) @ {sr}Hz",
+                fg="darkgreen",
+            )
+            if force_fill or self.var_enc_auto_wav_markers.get():
+                if self.var_enc_loop_unit.get() == "Samples":
+                    self.var_enc_loop_start.set(str(l_s_smp))
+                    self.var_enc_loop_end.set(str(l_e_smp))
+                else:
+                    self.var_enc_loop_start.set(format_sec_clean(l_s_sec))
+                    self.var_enc_loop_end.set(format_sec_clean(l_e_sec))
+        else:
+            self.lbl_enc_wav_markers.config(
+                text=f"Detected {src}: 0.000s -> {l_e_sec:.3f}s ({l_e_smp:,} smp @ {sr}Hz)",
+                fg="gray40",
+            )
+            if force_fill:
+                if self.var_enc_loop_unit.get() == "Samples":
+                    self.var_enc_loop_start.set("0")
+                    self.var_enc_loop_end.set(str(l_e_smp))
+                else:
+                    self.var_enc_loop_start.set("0")
+                    self.var_enc_loop_end.set("")
+
+    def _on_loop_unit_change(self, event=None):
+        new_unit = self.var_enc_loop_unit.get()
+        old_unit = self._prev_enc_loop_unit
+        if new_unit == old_unit:
+            return
+        sr = self._enc_wav_info["sample_rate"] if self._enc_wav_info else 48000
+        for var in (self.var_enc_loop_start, self.var_enc_loop_end):
+            raw = var.get().strip()
+            if not raw:
+                continue
+            try:
+                val = parse_loop_input(raw, old_unit)
+                if val is None:
+                    continue
+                if new_unit == "Samples":
+                    var.set(str(int(round(val * sr))))
+                else:
+                    var.set(format_sec_clean(val / float(sr)))
+            except ValueError:
+                pass
+        self._prev_enc_loop_unit = new_unit
 
     def _on_encode_preset_change(self, event=None):
         preset = ENCODE_PRESETS.get(self.var_enc_preset.get())
@@ -1514,6 +1852,8 @@ class ShanaSoundManager(tk.Tk):
         st = tk.NORMAL if self.var_enc_loop.get() else tk.DISABLED
         self.ent_loop_start.config(state=st)
         self.ent_loop_end.config(state=st)
+        self.cbo_loop_unit.config(state="readonly" if self.var_enc_loop.get() else tk.DISABLED)
+        self.btn_read_wav_markers.config(state=st)
 
     def run_decode_adx_to_wav(self):
         if self.busy:
@@ -1572,22 +1912,32 @@ class ShanaSoundManager(tk.Tk):
         channels = preset["channels"]
         loop = self.var_enc_loop.get()
 
+        unit = self.var_enc_loop_unit.get()
+        wav_info = read_wav_loop_points(in_file) if os.path.exists(in_file) else None
+        source_sr = wav_info["sample_rate"] if wav_info else None
+
         loop_start_sec: Optional[float] = None
         loop_end_sec: Optional[float] = None
+        loop_start_sample: Optional[int] = None
+        loop_end_sample: Optional[int] = None
+
         if loop:
-            s_txt = self.var_enc_loop_start.get().strip()
-            e_txt = self.var_enc_loop_end.get().strip()
             try:
-                if s_txt:
-                    loop_start_sec = float(s_txt)
-                    if loop_start_sec < 0:
-                        raise ValueError()
-                if e_txt:
-                    loop_end_sec = float(e_txt)
-                    if loop_end_sec <= (loop_start_sec or 0.0):
-                        raise ValueError()
-            except ValueError:
-                messagebox.showerror("Invalid Loop Points", "Loop Start/End must be valid non-negative numbers (with End > Start).")
+                s_val = parse_loop_input(self.var_enc_loop_start.get(), unit)
+                e_val = parse_loop_input(self.var_enc_loop_end.get(), unit)
+                if e_val is not None and e_val <= (s_val or 0.0):
+                    raise ValueError("Loop End must be greater than Loop Start.")
+                if unit == "Samples":
+                    loop_start_sample = int(s_val) if s_val is not None else None
+                    loop_end_sample = int(e_val) if e_val is not None else None
+                else:
+                    loop_start_sec = s_val
+                    loop_end_sec = e_val
+            except ValueError as err:
+                messagebox.showerror(
+                    "Invalid Loop Points",
+                    f"{err}\n\nUse seconds (e.g. 12.5 or 2:19.0) in Seconds mode, or whole integers in Samples mode.",
+                )
                 return
 
         self._set_busy(True, f"Encoding {os.path.basename(in_file)} to PS2 ADX...", "blue")
@@ -1608,13 +1958,25 @@ class ShanaSoundManager(tk.Tk):
                     loop=loop,
                     loop_start_sec=loop_start_sec,
                     loop_end_sec=loop_end_sec,
+                    loop_start_sample=loop_start_sample,
+                    loop_end_sample=loop_end_sample,
+                    source_sample_rate=source_sr,
                 )
+                loop_detail = ""
+                if info["loop"] and info["sample_rate"] > 0:
+                    ls = info["loop_start"]
+                    le = info["loop_end"]
+                    sr_out = float(info["sample_rate"])
+                    loop_detail = (
+                        f"\nLoop: {ls / sr_out:.3f}s -> {le / sr_out:.3f}s "
+                        f"(samples {ls:,} -> {le:,})"
+                    )
                 self.after(0, lambda: self._set_busy(False, f"Encoded -> {os.path.basename(out_file)} ({info['summary']})", "green"))
                 self.after(
                     0,
                     lambda: messagebox.showinfo(
                         "Encode Complete",
-                        f"Saved PS2-compliant ADX to:\n{out_file}\n\n{info['summary']}",
+                        f"Saved PS2-compliant ADX to:\n{out_file}\n\n{info['summary']}{loop_detail}",
                     ),
                 )
             except subprocess.CalledProcessError as e:
@@ -2037,8 +2399,15 @@ class ShanaSoundManager(tk.Tk):
                     f"Story Voice  |  Play Voice Abs (-156): Arg1 = {fid}  |  "
                     f"Play Voice Rel (-155): Arg1 = {fid} - ChapterBase (Ch01 base {ch01_base} -> Arg1 = {fid - ch01_base})"
                 )
+        loop_note = ""
+        if entry.loop and entry.sample_rate > 0:
+            loop_note = (
+                f"  |  Loop: {entry.loop_start / float(entry.sample_rate):.3f}s -> "
+                f"{entry.loop_end / float(entry.sample_rate):.3f}s "
+                f"(samples {entry.loop_start:,} -> {entry.loop_end:,})"
+            )
         self.lbl_selection_info.config(
-            text=f"ID {fid} (DkZ #{fid + 1}) — {entry.name} ({format_size(entry.size)}) — {entry.adx_summary}\n{usage}"
+            text=f"ID {fid} (DkZ #{fid + 1}) — {entry.name} ({format_size(entry.size)}) — {entry.adx_summary}{loop_note}\n{usage}"
         )
 
     # ------------------------------------------------------------------
@@ -2309,13 +2678,22 @@ class ShanaSoundManager(tk.Tk):
             sample_rate=adx["sample_rate"],
             channels=adx["channels"],
             total_samples=adx["total_samples"],
+            loop=adx["loop"],
+            loop_start=adx["loop_start"],
+            loop_end=adx["loop_end"],
             status=status,
         )
 
-    def _convert_entry_for_section(self, entry: AudioEntry, sec_key: str) -> AudioEntry:
+    def _convert_entry_for_section(
+        self,
+        entry: AudioEntry,
+        sec_key: str,
+        wav_loop: Optional[dict] = None,
+    ) -> AudioEntry:
         """
         Converts a mismatched audio/ADX file via FFmpeg + normalize_adx_for_vo()
         into a temporary PS2-compliant ADX matching the target VO.AFS section.
+        Preserves embedded WAV loop points (FL Studio cue / smpl) when provided.
         """
         expected_ch = 2 if sec_key == "BGM" else 1
         should_loop = sec_key in ("BGM", "BGSFX")
@@ -2326,13 +2704,28 @@ class ShanaSoundManager(tk.Tk):
         fd_out, out_tmp = tempfile.mkstemp(prefix="shana_conv_", suffix=".adx")
         os.close(fd_out)
 
+        l_start_smp = None
+        l_end_smp = None
+        src_sr = None
+        if should_loop and wav_loop:
+            l_start_smp = wav_loop["loop_start_sample"]
+            l_end_smp = wav_loop["loop_end_sample"]
+            src_sr = wav_loop["sample_rate"]
+
         try:
             cmd = [
                 self.ffmpeg_path, "-y", "-i", os.path.normpath(entry.file_path),
                 "-vn", "-c:a", "adpcm_adx", "-ac", str(expected_ch), "-ar", "48000", raw_tmp,
             ]
             subprocess.run(cmd, check=True, capture_output=True, text=True, creationflags=creation_flags)
-            normalize_adx_for_vo(raw_tmp, out_tmp, loop=should_loop)
+            normalize_adx_for_vo(
+                raw_tmp,
+                out_tmp,
+                loop=should_loop,
+                loop_start_sample=l_start_smp,
+                loop_end_sample=l_end_smp,
+                source_sample_rate=src_sr,
+            )
         except Exception:
             if os.path.exists(out_tmp):
                 try:
@@ -2365,13 +2758,17 @@ class ShanaSoundManager(tk.Tk):
         Checks every imported file against the target section's PS2 requirements:
         - BGM:               Stereo (2ch), 48000 Hz, valid ADX (total_samples > 0)
         - SFX / BGSFX/VOICE: Mono (1ch),   48000 Hz, valid ADX (total_samples > 0)
+        Detects embedded WAV loop markers (FL Studio cue / smpl) for BGM/BGSFX auto-conversion.
         Offers Yes (auto-convert), No (import as-is), or Cancel (abort).
         """
         expected_ch = 2 if sec_key == "BGM" else 1
         ch_label = "Stereo (2ch)" if expected_ch == 2 else "Mono (1ch)"
+        is_looping_sec = sec_key in ("BGM", "BGSFX")
+        use_markers = self.var_use_wav_markers.get()
 
         mismatched_indices: List[int] = []
         issue_lines: List[str] = []
+        wav_loops: Dict[int, dict] = {}
 
         for idx, ent in enumerate(entries):
             reasons = []
@@ -2387,7 +2784,18 @@ class ShanaSoundManager(tk.Tk):
                     reasons.append("missing sample count (0)")
             if reasons:
                 mismatched_indices.append(idx)
-                issue_lines.append(f"• {ent.name}: {', '.join(reasons)}")
+                loop_note = ""
+                if is_looping_sec and ent.file_path:
+                    wl = read_wav_loop_points(ent.file_path) if use_markers else None
+                    if wl and wl["has_custom_loop"]:
+                        wav_loops[idx] = wl
+                        loop_note = (
+                            f" -> Loop {wl['loop_start_sec']:.3f}s to {wl['loop_end_sec']:.3f}s "
+                            f"({wl['source']})"
+                        )
+                    else:
+                        loop_note = " -> Loop full track (0.000s to end)"
+                issue_lines.append(f"• {ent.name}: {', '.join(reasons)}{loop_note}")
 
         if not mismatched_indices:
             return entries
@@ -2422,7 +2830,9 @@ class ShanaSoundManager(tk.Tk):
             self.lbl_status.config(text=f"Auto-converting {len(mismatched_indices)} file(s) for {sec_key}...", fg="blue")
             self.update_idletasks()
             for idx in mismatched_indices:
-                result[idx] = self._convert_entry_for_section(result[idx], sec_key)
+                result[idx] = self._convert_entry_for_section(
+                    result[idx], sec_key, wav_loop=wav_loops.get(idx)
+                )
         except subprocess.CalledProcessError as e:
             err = (e.stderr or e.stdout or str(e))[-800:]
             messagebox.showerror("Conversion Failed", f"FFmpeg failed to convert the audio:\n\n{err}")
@@ -2447,7 +2857,7 @@ class ShanaSoundManager(tk.Tk):
 
         paths = filedialog.askopenfilenames(
             title=f"Select .ADX File(s) to Add to {sec_choice} Section (at ID {ins_pos})",
-            filetypes=[("CRI ADX Audio", "*.adx *.ADX"), ("All Files", "*.*")],
+            filetypes=[("CRI ADX & Audio Files", "*.adx *.ADX *.wav *.WAV *.mp3 *.flac *.ogg"), ("CRI ADX Audio", "*.adx *.ADX"), ("WAV Audio", "*.wav *.WAV"), ("All Files", "*.*")],
         )
         if not paths:
             return
@@ -2503,7 +2913,7 @@ class ShanaSoundManager(tk.Tk):
 
         paths = filedialog.askopenfilenames(
             title=f"Select .ADX File(s) to Insert Before ID {ins_idx} ({sec_key})",
-            filetypes=[("CRI ADX Audio", "*.adx *.ADX"), ("All Files", "*.*")],
+            filetypes=[("CRI ADX & Audio Files", "*.adx *.ADX *.wav *.WAV *.mp3 *.flac *.ogg"), ("CRI ADX Audio", "*.adx *.ADX"), ("WAV Audio", "*.wav *.WAV"), ("All Files", "*.*")],
         )
         if not paths:
             return
@@ -2540,7 +2950,7 @@ class ShanaSoundManager(tk.Tk):
 
         path = filedialog.askopenfilename(
             title=f"Select Replacement .ADX for ID {fid} ({old.name})",
-            filetypes=[("CRI ADX Audio", "*.adx *.ADX"), ("All Files", "*.*")],
+            filetypes=[("CRI ADX & Audio Files", "*.adx *.ADX *.wav *.WAV *.mp3 *.flac *.ogg"), ("CRI ADX Audio", "*.adx *.ADX"), ("WAV Audio", "*.wav *.WAV"), ("All Files", "*.*")],
         )
         if not path:
             return
